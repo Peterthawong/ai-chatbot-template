@@ -2,6 +2,7 @@ import os
 import re
 import time
 import json
+import httpx
 import asyncio
 from datetime import datetime, timezone, timedelta
 from google import genai
@@ -9,10 +10,15 @@ from google.genai import types
 from sheets_service import get_shop_knowledge, save_booking_to_sheets
 
 # เก็บประวัติแชท (จำ 8 ข้อความล่าสุด), คิวรอยืนยัน และ Cache ข้อมูลร้านใน RAM
-CHAT_HISTORIES: dict[tuple[str, str], list[types.Content]] = {}
+CHAT_HISTORIES: dict[tuple[str, str], list[dict[str, str]]] = {}
 PENDING_BOOKINGS: dict[tuple[str, str], dict] = {}
 KNOWLEDGE_CACHE: dict[str, tuple[float, str]] = {}
 CACHE_TTL_SECONDS = 900  # จำข้อมูลร้านไว้ 15 นาที
+
+GROQ_FALLBACK_MODELS = [
+    "openai/gpt-oss-120b",
+    "llama-3.3-70b-versatile",
+]
 
 THAI_TZ = timezone(timedelta(hours=7))
 THAI_DAYS = ["จันทร์", "อังคาร", "พุธ", "พฤหัสบดี", "ศุกร์", "เสาร์", "อาทิตย์"]
@@ -36,7 +42,7 @@ async def _get_cached_knowledge(shop_id: str, apps_script_url: str) -> str:
     try:
         fresh_text = await asyncio.wait_for(
             get_shop_knowledge(shop_id, apps_script_url),
-            timeout=8.0
+            timeout=6.0
         )
         if fresh_text:
             KNOWLEDGE_CACHE[shop_id] = (now + CACHE_TTL_SECONDS, fresh_text)
@@ -44,6 +50,45 @@ async def _get_cached_knowledge(shop_id: str, apps_script_url: str) -> str:
     except Exception as e:
         print(f"[{shop_id}] Sheets fetch timeout/error: {e}")
     return cached[1] if cached else ""
+
+async def _call_groq_fallback(
+    groq_api_key: str,
+    system_instruction: str,
+    history: list[dict[str, str]],
+    user_message: str,
+    shop_id: str,
+) -> str | None:
+    messages = [{"role": "system", "content": system_instruction}]
+    for msg in history:
+        role = "assistant" if msg["role"] == "model" else "user"
+        messages.append({"role": role, "content": msg["text"]})
+    messages.append({"role": "user", "content": user_message})
+
+    async with httpx.AsyncClient(timeout=12.0) as http_client:
+        for model in GROQ_FALLBACK_MODELS:
+            try:
+                t0 = time.time()
+                res = await http_client.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {groq_api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "model": model,
+                        "messages": messages,
+                        "temperature": 0.3,
+                        "max_tokens": 450,
+                    },
+                )
+                res.raise_for_status()
+                data = res.json()
+                text = data["choices"][0]["message"]["content"].strip()
+                print(f"[{shop_id}] Groq ({model}) responded in {time.time() - t0:.2f}s")
+                return text
+            except Exception as e:
+                print(f"[{shop_id}] Groq ({model}) failed: {e}")
+    return None
 
 async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[str, str | None, str | None]:
     t0 = time.time()
@@ -128,64 +173,84 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
 {combined_knowledge}
 """
 
-    # 3. เรียกใช้ Gemini (Timeout 20 วินาที ไม่ตัดสายเร็วเกินไป)
-    client = genai.Client(
-        api_key=config["ai_api_key"],
-        http_options={"timeout": 20000},  # 20 วินาที (20,000 ms)
-    )
-
     history = CHAT_HISTORIES.get(session_key, [])
-    contents = history + [types.Content(role="user", parts=[types.Part.from_text(text=user_message)])]
+    raw_text: str | None = None
 
-    for model_name in config["models"]:
-        for retry in range(2):
+    # 3. ด่านที่ 1: เรียกใช้ Gemini (ตัด Timeout ที่ 8 วินาทีเพื่อไม่ให้รอนาน)
+    if config.get("ai_api_key"):
+        client = genai.Client(
+            api_key=config["ai_api_key"],
+            http_options={"timeout": 8000},
+        )
+        gemini_contents = [
+            types.Content(role=m["role"], parts=[types.Part.from_text(text=m["text"])])
+            for m in history
+        ] + [types.Content(role="user", parts=[types.Part.from_text(text=user_message)])]
+
+        for model_name in config["models"]:
             try:
                 t_call = time.time()
                 response = await asyncio.to_thread(
                     client.models.generate_content,
                     model=model_name,
-                    contents=contents,
+                    contents=gemini_contents,
                     config=types.GenerateContentConfig(
                         system_instruction=system_instruction,
                         temperature=0.3,
                         max_output_tokens=450,
                     ),
                 )
-                raw_text = response.text.strip() if response.text else ""
-                print(f"[{shop_id}] {model_name} responded in {time.time() - t_call:.2f}s (total {time.time() - t0:.2f}s)")
-
-                new_history = contents + [types.Content(role="model", parts=[types.Part.from_text(text=raw_text)])]
-                CHAT_HISTORIES[session_key] = new_history[-8:]
-
-                if "[CANCEL_BOOKING]" in raw_text:
-                    PENDING_BOOKINGS.pop(session_key, None)
-                    raw_text = raw_text.replace("[CANCEL_BOOKING]", "").strip()
-
-                draft_match = re.search(r"\[BOOKING_DRAFT:(\{.*?\})\]", raw_text, re.DOTALL)
-                if draft_match:
-                    try:
-                        PENDING_BOOKINGS[session_key] = json.loads(draft_match.group(1))
-                    except Exception as parse_err:
-                        print(f"[{shop_id}] JSON parse error: {parse_err}")
-                    raw_text = re.sub(r"\[BOOKING_DRAFT:\{.*?\}\]", "", raw_text, flags=re.DOTALL).strip()
-
-                handover_match = re.search(r"\[HANDOVER:(.*?)\]", raw_text, re.DOTALL)
-                if handover_match:
-                    reason = handover_match.group(1).strip()
-                    handover_alert_to_admin = (
-                        f"🔔 แจ้งเตือนส่งต่อแอดมิน [{shop_name}]\n"
-                        f"ลูกค้า: {user_id}\n"
-                        f"ข้อความล่าสุด: {user_message}\n"
-                        f"สาเหตุ: {reason}"
-                    )
-                    raw_text = re.sub(r"\[HANDOVER:.*?\]", "", raw_text, flags=re.DOTALL).strip()
-
-                reply_text = raw_text if raw_text else "ขออภัยค่ะ ระบบไม่สามารถประมวลผลคำตอบได้ในขณะนี้"
-                return reply_text, booking_alert_to_admin, handover_alert_to_admin
-
+                if response.text:
+                    raw_text = response.text.strip()
+                    print(f"[{shop_id}] Gemini ({model_name}) responded in {time.time() - t_call:.2f}s (total {time.time() - t0:.2f}s)")
+                    break
             except Exception as e:
-                print(f"[{shop_id}] Model {model_name} (try {retry + 1}/2) failed after {time.time() - t0:.2f}s: {e}")
-                if retry == 0:
-                    await asyncio.sleep(0.5)
+                print(f"[{shop_id}] Gemini ({model_name}) failed after {time.time() - t0:.2f}s: {e}")
 
-    return "ขออภัยค่ะ ขณะนี้ระบบ AI มีผู้ใช้งานหนาแน่นชั่วคราว รบกวนพิมพ์ข้อความใหม่อีกครั้งในสักครู่นะคะ 🙏", None, None
+    # 4. ด่านที่ 2: หาก Gemini ล่มหรือช้า -> สลับไปใช้ Groq ทันที
+    if not raw_text:
+        groq_key = config.get("groq_api_key") or os.getenv("GROQ_API_KEY", "").strip()
+        if groq_key:
+            raw_text = await _call_groq_fallback(
+                groq_api_key=groq_key,
+                system_instruction=system_instruction,
+                history=history,
+                user_message=user_message,
+                shop_id=shop_id,
+            )
+
+    if not raw_text:
+        return "ขออภัยค่ะ ขณะนี้ระบบ AI มีผู้ใช้งานหนาแน่นชั่วคราว รบกวนพิมพ์ข้อความใหม่อีกครั้งในสักครู่นะคะ 🙏", None, None
+
+    # 5. บันทึกประวัติแชท (เก็บสูงสุด 8 ข้อความล่าสุด) และประมวลผลแท็กคำสั่ง
+    new_history = history + [
+        {"role": "user", "text": user_message},
+        {"role": "model", "text": raw_text},
+    ]
+    CHAT_HISTORIES[session_key] = new_history[-8:]
+
+    if "[CANCEL_BOOKING]" in raw_text:
+        PENDING_BOOKINGS.pop(session_key, None)
+        raw_text = raw_text.replace("[CANCEL_BOOKING]", "").strip()
+
+    draft_match = re.search(r"\[BOOKING_DRAFT:(\{.*?\})\]", raw_text, re.DOTALL)
+    if draft_match:
+        try:
+            PENDING_BOOKINGS[session_key] = json.loads(draft_match.group(1))
+        except Exception as parse_err:
+            print(f"[{shop_id}] JSON parse error: {parse_err}")
+        raw_text = re.sub(r"\[BOOKING_DRAFT:\{.*?\}\]", "", raw_text, flags=re.DOTALL).strip()
+
+    handover_match = re.search(r"\[HANDOVER:(.*?)\]", raw_text, re.DOTALL)
+    if handover_match:
+        reason = handover_match.group(1).strip()
+        handover_alert_to_admin = (
+            f"🔔 แจ้งเตือนส่งต่อแอดมิน [{shop_name}]\n"
+            f"ลูกค้า: {user_id}\n"
+            f"ข้อความล่าสุด: {user_message}\n"
+            f"สาเหตุ: {reason}"
+        )
+        raw_text = re.sub(r"\[HANDOVER:.*?\]", "", raw_text, flags=re.DOTALL).strip()
+
+    reply_text = raw_text if raw_text else "ขออภัยค่ะ ระบบไม่สามารถประมวลผลคำตอบได้ในขณะนี้"
+    return reply_text, booking_alert_to_admin, handover_alert_to_admin
