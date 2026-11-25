@@ -36,7 +36,7 @@ async def _get_cached_knowledge(shop_id: str, apps_script_url: str) -> str:
     try:
         fresh_text = await asyncio.wait_for(
             get_shop_knowledge(shop_id, apps_script_url),
-            timeout=6.0  # ดึง Sheets ห้ามเกิน 6 วินาที
+            timeout=8.0
         )
         if fresh_text:
             KNOWLEDGE_CACHE[shop_id] = (now + CACHE_TTL_SECONDS, fresh_text)
@@ -109,8 +109,9 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
         booking_rule = (
             "- หากลูกค้าต้องการจองคิว ให้สอบถาม ชื่อ, เบอร์โทร, บริการที่ต้องการ, วันที่ และเวลา ให้ครบถ้วน\n"
             "- เมื่อได้ข้อมูลครบแล้ว ให้ทวนรายละเอียดให้ลูกค้าตรวจสอบและแจ้งให้ลูกค้าพิมพ์คำว่า 'ยืนยัน'\n"
-            "- สำคัญมาก: ทุกครั้งที่ทวนรายละเอียดการจองครบแล้ว ให้แนบแท็ก JSON บรรทัดล่างสุดของคำตอบเสมอ:\n"
-            '  [BOOKING_DRAFT:{"customer_name":"...","phone":"...","service_name":"...","booking_date":"...","booking_time":"...","note":"-"}]'
+            "- ทุกครั้งที่ทวนรายละเอียดการจองครบแล้ว ให้แนบแท็ก JSON บรรทัดล่างสุดเสมอ:\n"
+            '  [BOOKING_DRAFT:{"customer_name":"...","phone":"...","service_name":"...","booking_date":"...","booking_time":"...","note":"-"}]\n'
+            "- หากลูกค้าเปลี่ยนใจหรือยกเลิกการจองคิว ให้ตอบรับอย่างสุภาพและแนบแท็ก [CANCEL_BOOKING] ไว้บรรทัดสุดท้าย"
         )
     else:
         booking_rule = "- ร้านนี้ยังไม่เปิดระบบจองคิวอัตโนมัติ หากลูกค้าต้องการจองคิวให้แจ้งแอดมินติดต่อกลับ และใส่แท็ก [HANDOVER:ลูกค้าต้องการจองคิว] ไว้บรรทัดสุดท้าย"
@@ -127,10 +128,10 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
 {combined_knowledge}
 """
 
-    # 3. เรียกใช้ Gemini แบบ Direct Stateless + บังคับ Timeout 10 วินาที
+    # 3. เรียกใช้ Gemini (Timeout 20 วินาที ไม่ตัดสายเร็วเกินไป)
     client = genai.Client(
         api_key=config["ai_api_key"],
-        http_options={"timeout": 10000},  # ตัด Timeout ที่ 10 วินาที (10,000 ms)
+        http_options={"timeout": 20000},  # 20 วินาที (20,000 ms)
     )
 
     history = CHAT_HISTORIES.get(session_key, [])
@@ -147,15 +148,18 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
                     config=types.GenerateContentConfig(
                         system_instruction=system_instruction,
                         temperature=0.3,
-                        max_output_tokens=400,
+                        max_output_tokens=450,
                     ),
                 )
                 raw_text = response.text.strip() if response.text else ""
                 print(f"[{shop_id}] {model_name} responded in {time.time() - t_call:.2f}s (total {time.time() - t0:.2f}s)")
 
-                # อัปเดตประวัติแชท (เก็บสูงสุด 8 ข้อความล่าสุดเพื่อไม่ให้ Prompt บวม)
                 new_history = contents + [types.Content(role="model", parts=[types.Part.from_text(text=raw_text)])]
                 CHAT_HISTORIES[session_key] = new_history[-8:]
+
+                if "[CANCEL_BOOKING]" in raw_text:
+                    PENDING_BOOKINGS.pop(session_key, None)
+                    raw_text = raw_text.replace("[CANCEL_BOOKING]", "").strip()
 
                 draft_match = re.search(r"\[BOOKING_DRAFT:(\{.*?\})\]", raw_text, re.DOTALL)
                 if draft_match:
@@ -182,6 +186,6 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
             except Exception as e:
                 print(f"[{shop_id}] Model {model_name} (try {retry + 1}/2) failed after {time.time() - t0:.2f}s: {e}")
                 if retry == 0:
-                    await asyncio.sleep(0.3)
+                    await asyncio.sleep(0.5)
 
     return "ขออภัยค่ะ ขณะนี้ระบบ AI มีผู้ใช้งานหนาแน่นชั่วคราว รบกวนพิมพ์ข้อความใหม่อีกครั้งในสักครู่นะคะ 🙏", None, None
