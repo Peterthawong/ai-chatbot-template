@@ -250,7 +250,7 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
             f"ข้อความล่าสุด: {user_message}\n"
             f"สาเหตุ: {reason}"
         )
-        raw_text = re.sub(r"\[HANDOVER:.*?\]", "", raw_text, flags=re.DOTALL).strip()
+        raw_text = raw_text.replace("**", "").strip()
 
     reply_text = raw_text if raw_text else "ขออภัยค่ะ ระบบไม่สามารถประมวลผลคำตอบได้ในขณะนี้"
     return reply_text, booking_alert_to_admin, handover_alert_to_admin
