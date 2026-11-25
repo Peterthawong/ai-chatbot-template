@@ -15,7 +15,7 @@ PENDING_BOOKINGS: dict[tuple[str, str], dict] = {}
 KNOWLEDGE_CACHE: dict[str, tuple[float, str]] = {}
 CACHE_TTL_SECONDS = 900  # จำข้อมูลร้านไว้ 15 นาที
 
-GROQ_FALLBACK_MODELS = [
+GROQ_PRIMARY_MODELS = [
     "openai/gpt-oss-120b",
     "llama-3.3-70b-versatile",
 ]
@@ -57,7 +57,7 @@ async def _call_groq(
     history: list[dict[str, str]],
     user_message: str,
     shop_id: str,
-    timeout_sec: float = 10.0,
+    timeout_sec: float = 8.0,
 ) -> str | None:
     messages = [{"role": "system", "content": system_instruction}]
     for msg in history:
@@ -66,7 +66,7 @@ async def _call_groq(
     messages.append({"role": "user", "content": user_message})
 
     async with httpx.AsyncClient(timeout=timeout_sec) as http_client:
-        for model in GROQ_FALLBACK_MODELS:
+        for model in GROQ_PRIMARY_MODELS:
             try:
                 t0 = time.time()
                 res = await http_client.post(
@@ -91,14 +91,14 @@ async def _call_groq(
                 print(f"[{shop_id}] Groq ({model}) failed: {e}")
     return None
 
-async def _call_gemini(
+async def _call_gemini_fallback(
     config: dict,
     system_instruction: str,
     history: list[dict[str, str]],
     user_message: str,
     shop_id: str,
     t0: float,
-    timeout_ms: int = 3500,
+    timeout_ms: int = 8000,
 ) -> str | None:
     if not config.get("ai_api_key"):
         return None
@@ -125,10 +125,10 @@ async def _call_gemini(
                 ),
             )
             if response.text:
-                print(f"[{shop_id}] Gemini ({model_name}) responded in {time.time() - t_call:.2f}s (total {time.time() - t0:.2f}s)")
+                print(f"[{shop_id}] Gemini fallback ({model_name}) responded in {time.time() - t_call:.2f}s (total {time.time() - t0:.2f}s)")
                 return response.text.strip()
         except Exception as e:
-            print(f"[{shop_id}] Gemini ({model_name}) failed after {time.time() - t0:.2f}s: {e}")
+            print(f"[{shop_id}] Gemini fallback ({model_name}) failed after {time.time() - t0:.2f}s: {e}")
     return None
 
 async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[str, str | None, str | None]:
@@ -217,60 +217,41 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
     history = CHAT_HISTORIES.get(session_key, [])
     raw_text: str | None = None
 
-    demo_fast_mode = str(config.get("demo_fast_mode") or os.getenv("DEMO_FAST_MODE", "")).strip().lower() in ("1", "true", "yes", "on")
+    # 3. ด่านที่ 1: ยิง Groq (openai/gpt-oss-120b) เป็นตัวหลักเพื่อความเร็วสูงสุด (~1 วินาที)
     groq_key = config.get("groq_api_key") or os.getenv("GROQ_API_KEY", "").strip()
+    if groq_key:
+        raw_text = await _call_groq(
+            groq_api_key=groq_key,
+            system_instruction=system_instruction,
+            history=history,
+            user_message=user_message,
+            shop_id=shop_id,
+            timeout_sec=8.0,
+        )
 
-    # 3. เลือกลำดับการยิงตามโหมด (Demo Mode: Groq นำ -> Gemini สำรอง | ปกติ: Gemini นำ -> Groq สำรอง)
-    if demo_fast_mode:
-        if groq_key:
-            raw_text = await _call_groq(
-                groq_api_key=groq_key,
-                system_instruction=system_instruction,
-                history=history,
-                user_message=user_message,
-                shop_id=shop_id,
-                timeout_sec=8.0,
-            )
-        if not raw_text:
-            raw_text = await _call_gemini(
-                config=config,
-                system_instruction=system_instruction,
-                history=history,
-                user_message=user_message,
-                shop_id=shop_id,
-                t0=t0,
-                timeout_ms=6000,
-            )
-    else:
-        raw_text = await _call_gemini(
+    # 4. ด่านที่ 2: หาก Groq โควต้าเต็มหรือติดปัญหา -> สลับไปใช้ Gemini สำรองอัตโนมัติ
+    if not raw_text:
+        raw_text = await _call_gemini_fallback(
             config=config,
             system_instruction=system_instruction,
             history=history,
             user_message=user_message,
             shop_id=shop_id,
             t0=t0,
-            timeout_ms=3500,
+            timeout_ms=8000,
         )
-        if not raw_text and groq_key:
-            raw_text = await _call_groq(
-                groq_api_key=groq_key,
-                system_instruction=system_instruction,
-                history=history,
-                user_message=user_message,
-                shop_id=shop_id,
-                timeout_sec=10.0,
-            )
 
     if not raw_text:
         return "ขออภัยค่ะ ขณะนี้ระบบ AI มีผู้ใช้งานหนาแน่นชั่วคราว รบกวนพิมพ์ข้อความใหม่อีกครั้งในสักครู่นะคะ 🙏", None, None
 
-    # 4. บันทึกประวัติแชท (เก็บสูงสุด 8 ข้อความล่าสุด) และประมวลผลแท็กคำสั่ง
+    # 5. บันทึกประวัติแชท (เก็บสูงสุด 8 ข้อความล่าสุด)
     new_history = history + [
         {"role": "user", "text": user_message},
         {"role": "model", "text": raw_text},
     ]
     CHAT_HISTORIES[session_key] = new_history[-8:]
 
+    # 6. ดึงข้อมูลจากแท็กคำสั่งและลบแท็กทั้งหมดออกจากข้อความลูกค้า
     if "[CANCEL_BOOKING]" in raw_text:
         PENDING_BOOKINGS.pop(session_key, None)
         raw_text = re.sub(r"\[CANCEL_BOOKING\]", "", raw_text, flags=re.IGNORECASE).strip()
