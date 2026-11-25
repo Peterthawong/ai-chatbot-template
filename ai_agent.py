@@ -8,11 +8,11 @@ from google import genai
 from google.genai import types
 from sheets_service import get_shop_knowledge, save_booking_to_sheets
 
-# เก็บประวัติแชท, คิวรอยืนยัน และ Cache ข้อมูลร้านใน RAM เพื่อความเร็วสูงสุด
-CHAT_SESSIONS: dict[tuple[str, str], object] = {}
+# เก็บประวัติแชท (จำ 8 ข้อความล่าสุด), คิวรอยืนยัน และ Cache ข้อมูลร้านใน RAM
+CHAT_HISTORIES: dict[tuple[str, str], list[types.Content]] = {}
 PENDING_BOOKINGS: dict[tuple[str, str], dict] = {}
-KNOWLEDGE_CACHE: dict[str, tuple[float, str]] = {}  # shop_id -> (expire_timestamp, text)
-CACHE_TTL_SECONDS = 600  # จำข้อมูลร้านไว้ 10 นาที ไม่ต้องดึง Sheets ซ้ำทุกข้อความ
+KNOWLEDGE_CACHE: dict[str, tuple[float, str]] = {}
+CACHE_TTL_SECONDS = 900  # จำข้อมูลร้านไว้ 15 นาที
 
 THAI_TZ = timezone(timedelta(hours=7))
 THAI_DAYS = ["จันทร์", "อังคาร", "พุธ", "พฤหัสบดี", "ศุกร์", "เสาร์", "อาทิตย์"]
@@ -33,12 +33,20 @@ async def _get_cached_knowledge(shop_id: str, apps_script_url: str) -> str:
     cached = KNOWLEDGE_CACHE.get(shop_id)
     if cached and cached[0] > now:
         return cached[1]
-    fresh_text = await get_shop_knowledge(shop_id, apps_script_url)
-    if fresh_text:
-        KNOWLEDGE_CACHE[shop_id] = (now + CACHE_TTL_SECONDS, fresh_text)
-    return fresh_text or ""
+    try:
+        fresh_text = await asyncio.wait_for(
+            get_shop_knowledge(shop_id, apps_script_url),
+            timeout=6.0  # ดึง Sheets ห้ามเกิน 6 วินาที
+        )
+        if fresh_text:
+            KNOWLEDGE_CACHE[shop_id] = (now + CACHE_TTL_SECONDS, fresh_text)
+            return fresh_text
+    except Exception as e:
+        print(f"[{shop_id}] Sheets fetch timeout/error: {e}")
+    return cached[1] if cached else ""
 
 async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[str, str | None, str | None]:
+    t0 = time.time()
     shop_id = config["shop_id"]
     shop_name = config["shop_name"]
     session_key = (shop_id, user_id)
@@ -47,13 +55,11 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
     clean_msg = user_message.strip()
 
     # =========================================================================
-    # 0. FAST-PATH: ลูกค้าพิมพ์ "ยืนยัน" -> ตอบกลับทันทีและส่งบันทึก Sheets เบื้องหลัง
+    # 0. FAST-PATH: ลูกค้าพิมพ์ "ยืนยัน" -> ตอบกลับทันทีใน < 0.1 วินาที
     # =========================================================================
     if config.get("enable_booking") and config.get("apps_script_url"):
         if clean_msg in ["ยืนยัน", "ยืนยันครับ", "ยืนยันค่ะ", "ยืนยันการจอง"] and session_key in PENDING_BOOKINGS:
             b = PENDING_BOOKINGS.pop(session_key)
-            
-            # สั่งบันทึกลง Google Sheets แบบ Background Task (ไม่ต้องให้ลูกค้ารอ)
             asyncio.create_task(
                 asyncio.to_thread(
                     save_booking_to_sheets,
@@ -67,7 +73,6 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
                     user_id=user_id,
                 )
             )
-
             booking_alert_to_admin = (
                 f"📅 มีรายการจองคิวใหม่ [{shop_name}]\n"
                 f"ชื่อลูกค้า: {b.get('customer_name')}\n"
@@ -85,9 +90,10 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
                 f"• เวลา: {b.get('booking_time')}\n\n"
                 f"ขอบคุณที่ใช้บริการ '{shop_name}' ค่ะ 🙏"
             )
+            print(f"[{shop_id}] Fast-path booking done in {time.time() - t0:.2f}s")
             return reply_text, booking_alert_to_admin, None
 
-    # 1. ดึงข้อมูลความรู้ของร้านจาก Cache ใน RAM (เร็ว 0.001 วิ)
+    # 1. ดึงข้อมูลความรู้ของร้านจาก RAM Cache
     knowledge_parts = []
     if config.get("static_knowledge"):
         knowledge_parts.append(config["static_knowledge"])
@@ -121,26 +127,35 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
 {combined_knowledge}
 """
 
-    # 3. เรียกใช้ Gemini (ปรับลด Delay และจำกัด Token เพื่อการตอบกลับที่รวดเร็ว)
-    client = genai.Client(api_key=config["ai_api_key"])
+    # 3. เรียกใช้ Gemini แบบ Direct Stateless + บังคับ Timeout 10 วินาที
+    client = genai.Client(
+        api_key=config["ai_api_key"],
+        http_options={"timeout": 10000},  # ตัด Timeout ที่ 10 วินาที (10,000 ms)
+    )
+
+    history = CHAT_HISTORIES.get(session_key, [])
+    contents = history + [types.Content(role="user", parts=[types.Part.from_text(text=user_message)])]
 
     for model_name in config["models"]:
-        for retry in range(3):
+        for retry in range(2):
             try:
-                chat = CHAT_SESSIONS.get(session_key)
-                if chat is None or getattr(chat, "_model", None) != model_name:
-                    chat = client.chats.create(
-                        model=model_name,
-                        config=types.GenerateContentConfig(
-                            system_instruction=system_instruction,
-                            temperature=0.3,
-                            max_output_tokens=450,
-                        ),
-                    )
-                    CHAT_SESSIONS[session_key] = chat
-
-                response = await asyncio.to_thread(chat.send_message, user_message)
+                t_call = time.time()
+                response = await asyncio.to_thread(
+                    client.models.generate_content,
+                    model=model_name,
+                    contents=contents,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_instruction,
+                        temperature=0.3,
+                        max_output_tokens=400,
+                    ),
+                )
                 raw_text = response.text.strip() if response.text else ""
+                print(f"[{shop_id}] {model_name} responded in {time.time() - t_call:.2f}s (total {time.time() - t0:.2f}s)")
+
+                # อัปเดตประวัติแชท (เก็บสูงสุด 8 ข้อความล่าสุดเพื่อไม่ให้ Prompt บวม)
+                new_history = contents + [types.Content(role="model", parts=[types.Part.from_text(text=raw_text)])]
+                CHAT_HISTORIES[session_key] = new_history[-8:]
 
                 draft_match = re.search(r"\[BOOKING_DRAFT:(\{.*?\})\]", raw_text, re.DOTALL)
                 if draft_match:
@@ -165,10 +180,8 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
                 return reply_text, booking_alert_to_admin, handover_alert_to_admin
 
             except Exception as e:
-                print(f"[{shop_id}] Model {model_name} (try {retry + 1}/3) failed: {e}")
-                if retry < 2:
-                    await asyncio.sleep(0.5)
-                else:
-                    CHAT_SESSIONS.pop(session_key, None)
+                print(f"[{shop_id}] Model {model_name} (try {retry + 1}/2) failed after {time.time() - t0:.2f}s: {e}")
+                if retry == 0:
+                    await asyncio.sleep(0.3)
 
     return "ขออภัยค่ะ ขณะนี้ระบบ AI มีผู้ใช้งานหนาแน่นชั่วคราว รบกวนพิมพ์ข้อความใหม่อีกครั้งในสักครู่นะคะ 🙏", None, None
