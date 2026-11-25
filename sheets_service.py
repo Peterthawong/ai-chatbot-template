@@ -1,43 +1,68 @@
 import time
 import httpx
 
-# แยก Cache ตาม shop_id เพื่อไม่ให้ข้อมูลแต่ละร้านปนกัน
-_schedule_cache: dict[str, dict] = {}
-CACHE_TTL = 600  # จำข้อมูลไว้ 10 นาที
+_KNOWLEDGE_CACHE: dict[str, tuple[float, str]] = {}
+CACHE_TTL_SECONDS = 300
 
-async def get_shop_knowledge(shop_id: str, apps_script_url: str, fallback_text: str = "") -> str:
+async def get_shop_knowledge(shop_id: str, apps_script_url: str) -> str:
     if not apps_script_url:
-        return fallback_text or "ยังไม่มีข้อมูลร้านค้า กรุณาแจ้งลูกค้าว่ารอแอดมินตรวจสอบ"
+        return ""
 
     now = time.time()
-    cached = _schedule_cache.get(shop_id)
-    if cached and (now - cached["timestamp"] < CACHE_TTL):
-        return cached["text"]
+    cached = _KNOWLEDGE_CACHE.get(shop_id)
+    if cached and (now - cached[0]) < CACHE_TTL_SECONDS:
+        return cached[1]
 
     try:
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
             resp = await client.get(apps_script_url)
-            if resp.status_code == 200 and resp.text.strip():
-                _schedule_cache[shop_id] = {"text": resp.text, "timestamp": now}
-                return resp.text
+            resp.raise_for_status()
+            data = resp.json()
+
+            if isinstance(data, dict):
+                text = data.get("knowledge") or data.get("text") or str(data)
+            else:
+                text = str(data)
+
+            _KNOWLEDGE_CACHE[shop_id] = (now, text)
+            return text
     except Exception as e:
-        print(f"[{shop_id}] Fetch Sheet Error: {e}")
+        print(f"[{shop_id}] Error fetching sheets knowledge: {e}")
+        return cached[1] if cached else ""
 
-    return cached["text"] if cached else fallback_text
 
-async def save_appointment(apps_script_url: str, customer_name: str, phone: str, preferred_time: str, note: str = "-") -> bool:
+def save_booking_to_sheets(
+    apps_script_url: str,
+    customer_name: str,
+    phone: str,
+    service_name: str,
+    booking_date: str,
+    booking_time: str,
+    note: str,
+    user_id: str,
+) -> bool:
     if not apps_script_url:
         return False
+
     payload = {
+        "action": "book",
         "customer_name": customer_name,
+        "patient_name": customer_name,
         "phone": phone,
-        "preferred_time": preferred_time,
-        "note": note
+        "service": service_name,
+        "service_name": service_name,
+        "date": booking_date,
+        "booking_date": booking_date,
+        "time": booking_time,
+        "preferred_time": booking_time,
+        "note": note,
+        "user_id": user_id,
     }
+
     try:
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
-            resp = await client.post(apps_script_url, json=payload)
-            return resp.status_code == 200 and "SUCCESS" in resp.text
+        with httpx.Client(timeout=15.0, follow_redirects=True) as client:
+            resp = client.post(apps_script_url, json=payload)
+            return resp.status_code in (200, 201, 302)
     except Exception as e:
-        print(f"Save Appointment Error: {e}")
+        print(f"Error saving booking to sheets: {e}")
         return False
