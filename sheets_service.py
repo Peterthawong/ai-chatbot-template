@@ -1,4 +1,5 @@
 import time
+import json
 import httpx
 
 _KNOWLEDGE_CACHE: dict[str, tuple[float, str]] = {}
@@ -17,12 +18,16 @@ async def get_shop_knowledge(shop_id: str, apps_script_url: str) -> str:
         async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
             resp = await client.get(apps_script_url)
             resp.raise_for_status()
-            data = resp.json()
+            raw_text = resp.text.strip()
 
-            if isinstance(data, dict):
-                text = data.get("knowledge") or data.get("text") or str(data)
+            if raw_text.startswith("{") or raw_text.startswith("["):
+                data = json.loads(raw_text)
+                if isinstance(data, dict):
+                    text = str(data.get("knowledge") or data.get("text") or json.dumps(data, ensure_ascii=False, indent=2))
+                else:
+                    text = json.dumps(data, ensure_ascii=False, indent=2)
             else:
-                text = str(data)
+                text = raw_text
 
             _KNOWLEDGE_CACHE[shop_id] = (now, text)
             return text
