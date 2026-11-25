@@ -109,10 +109,9 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
 {combined_knowledge}
 """
 
-    # 4. เรียกใช้ Gemini พร้อมระบบ Fallback Model
+    # 4. เรียกใช้ Gemini พร้อมระบบ Fallback Model และหน่วงเวลา Retry
     client = genai.Client(api_key=config["ai_api_key"])
     session_key = (shop_id, user_id)
-    last_error = None
 
     for idx, model_name in enumerate(config["models"], start=1):
         try:
@@ -133,8 +132,9 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
             return reply_text, booking_alert_to_admin, handover_alert_to_admin
 
         except Exception as e:
-            last_error = e
             print(f"[{shop_id}] Attempt {idx} ({model_name}) failed: {e}")
             CHAT_SESSIONS.pop(session_key, None)
+            if idx < len(config["models"]):
+                await asyncio.sleep(1.5)
 
-    raise last_error
+    return "ขออภัยค่ะ ขณะนี้ระบบ AI มีผู้ใช้งานหนาแน่นชั่วคราว รบกวนพิมพ์ข้อความใหม่อีกครั้งในสักครู่นะคะ 🙏", None, None
