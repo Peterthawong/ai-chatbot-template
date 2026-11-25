@@ -207,7 +207,7 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
 
 กฎการทำงาน:
 1. ตอบคำถามลูกค้าด้วยภาษาไทยที่สุภาพ เป็นกันเอง กระชับ และเข้าใจง่าย (ห้ามใช้ตัวหนา ** ในข้อความตอบกลับ)
-2. อ้างอิงข้อมูลจากฐานความรู้ของร้านด้านล่างนี้เป็นหลัก ห้ามแต่งราคาหรือโปรโมชันขึ้นมาเอง หากไม่มีข้อมูลหรือลูกค้าต้องการคุยกับแอดมินโดยตรง ให้แจ้งลูกค้าอย่างสุภาพและใส่แท็ก [HANDOVER:ระบุสาเหตุสั้นๆ] ไว้บรรทัดสุดท้าย
+2. อ้างอิงข้อมูลจากฐานความรู้ของร้านด้านล่างนี้เป็นหลัก ห้ามแต่งราคาหรือโปรโมชันขึ้นมาเอง หากไม่มีข้อมูลหรือลูกค้าต้องการคุยกับแอดมินโดยตรง ให้แจ้งลูกค้าอย่างสุภาพและใส่แท็ก [HANDOVER:ระบุสาเหตุสั้นๆ] ไว้บรรทัดสุดท้าย (ห้ามใส่ [HANDOVER] ซ้อนในข้อความที่มี [BOOKING_DRAFT] หรือ [CANCEL_BOOKING])
 3. {booking_rule}
 
 === ข้อมูลร้านค้าและบริการ ===
@@ -252,12 +252,16 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
     CHAT_HISTORIES[session_key] = new_history[-8:]
 
     # 6. ดึงข้อมูลจากแท็กคำสั่งและลบแท็กทั้งหมดออกจากข้อความลูกค้า
+    has_booking_action = False
+
     if "[CANCEL_BOOKING]" in raw_text:
+        has_booking_action = True
         PENDING_BOOKINGS.pop(session_key, None)
         raw_text = re.sub(r"\[CANCEL_BOOKING\]", "", raw_text, flags=re.IGNORECASE).strip()
 
     draft_match = re.search(r"\[BOOKING_DRAFT:(\{.*?\})\]", raw_text, re.DOTALL)
     if draft_match:
+        has_booking_action = True
         try:
             PENDING_BOOKINGS[session_key] = json.loads(draft_match.group(1))
         except Exception as parse_err:
@@ -265,7 +269,7 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
     raw_text = re.sub(r"\[BOOKING_DRAFT:.*?\]", "", raw_text, flags=re.DOTALL).strip()
 
     handover_match = re.search(r"\[HANDOVER:(.*?)\]", raw_text, re.DOTALL)
-    if handover_match:
+    if handover_match and not has_booking_action:
         reason = handover_match.group(1).strip()
         handover_alert_to_admin = (
             f"🔔 แจ้งเตือนส่งต่อแอดมิน [{shop_name}]\n"
