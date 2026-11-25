@@ -242,4 +242,19 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
             print(f"[{shop_id}] JSON parse error: {parse_err}")
     raw_text = re.sub(r"\[BOOKING_DRAFT:.*?\]", "", raw_text, flags=re.DOTALL).strip()
 
-    handover_match = re.search(r"\[HANDOVER
+    handover_match = re.search(r"\[HANDOVER:(.*?)\]", raw_text, re.DOTALL)
+    if handover_match:
+        reason = handover_match.group(1).strip()
+        handover_alert_to_admin = (
+            f"🔔 แจ้งเตือนส่งต่อแอดมิน [{shop_name}]\n"
+            f"ลูกค้า: {user_id}\n"
+            f"ข้อความล่าสุด: {user_message}\n"
+            f"สาเหตุ: {reason}"
+        )
+    raw_text = re.sub(r"\[HANDOVER:.*?\]", "", raw_text, flags=re.DOTALL).strip()
+
+    # ลบดอกจัน Markdown (**) ออกทุกกรณีเพื่อให้ข้อความบน LINE สะอาด
+    raw_text = raw_text.replace("**", "").strip()
+
+    reply_text = raw_text if raw_text else "ขออภัยค่ะ ระบบไม่สามารถประมวลผลคำตอบได้ในขณะนี้"
+    return reply_text, booking_alert_to_admin, handover_alert_to_admin
