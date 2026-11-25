@@ -1,115 +1,140 @@
-import time
+import os
 import asyncio
 from datetime import datetime, timezone, timedelta
 from google import genai
 from google.genai import types
-from sheets_service import get_shop_knowledge, save_appointment
+from sheets_service import get_shop_knowledge, save_booking_to_sheets
 
-# แยกประวัติแชทตาม shop_id + user_id
-chat_histories: dict[str, list] = {}
+# เก็บประวัติแชทแยกตาม (shop_id, user_id) เพื่อไม่ให้ร้านค้าปนกัน
+CHAT_SESSIONS: dict[tuple[str, str], object] = {}
 
-THAI_DAYS = ["วันจันทร์", "วันอังคาร", "วันพุธ", "วันพฤหัสบดี", "วันศุกร์", "วันเสาร์", "วันอาทิตย์"]
+THAI_TZ = timezone(timedelta(hours=7))
+THAI_DAYS = ["จันทร์", "อังคาร", "พุธ", "พฤหัสบดี", "ศุกร์", "เสาร์", "อาทิตย์"]
 THAI_MONTHS = [
     "", "มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน",
     "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"
 ]
 
-def get_thai_now_str() -> str:
-    tz_bkk = timezone(timedelta(hours=7))
-    now = datetime.now(tz_bkk)
-    return f"{THAI_DAYS[now.weekday()]}ที่ {now.day} {THAI_MONTHS[now.month]} พ.ศ. {now.year + 543} เวลา {now.strftime('%H:%M')} น."
+def _get_thai_now_text() -> str:
+    now = datetime.now(THAI_TZ)
+    day_name = THAI_DAYS[now.weekday()]
+    month_name = THAI_MONTHS[now.month]
+    be_year = now.year + 543
+    return f"วัน{day_name}ที่ {now.day} {month_name} พ.ศ. {be_year} (ค.ศ. {now.year}) เวลา {now.strftime('%H:%M')} น."
 
-async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[str, dict | None, bool]:
-    """
-    คืนค่า 3 อย่าง: (ข้อความตอบลูกค้า, ข้อมูลแจ้งเตือนจองคิว, สถานะขอส่งต่อแอดมิน)
-    """
+async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[str, str | None, str | None]:
     shop_id = config["shop_id"]
-    script_url = config["apps_script_url"] if config["enable_sheets"] else ""
-    shop_knowledge = await get_shop_knowledge(shop_id, script_url, config["static_knowledge"])
-    current_thai_time = get_thai_now_str()
+    shop_name = config["shop_name"]
+    booking_alert_to_admin: str | None = None
+    handover_alert_to_admin: str | None = None
 
-    booking_alert = None
-    handover_alert = False
-    loop = asyncio.get_running_loop()
+    # 1. ดึงข้อมูลความรู้ของร้าน (Static + Google Sheets Cache)
+    knowledge_parts = []
+    if config.get("static_knowledge"):
+        knowledge_parts.append(config["static_knowledge"])
+    if config.get("enable_sheets") and config.get("apps_script_url"):
+        sheets_text = await get_shop_knowledge(shop_id, config["apps_script_url"])
+        if sheets_text:
+            knowledge_parts.append(sheets_text)
 
-    # Tool 1: จองคิว (เปิดใช้เฉพาะแพ็กเกจ 11,900)
-    def book_queue(customer_name: str, phone_number: str, preferred_time: str, note: str = "-") -> str:
-        """บันทึกข้อมูลการจองคิว/นัดหมายลงตารางหลังจากลูกค้ายืนยันข้อมูลครบถ้วนแล้ว โดย preferred_time ต้องระบุเป็น วัน วันที่ เดือน ปี พ.ศ. และเวลาให้ชัดเจน"""
-        nonlocal booking_alert
-        future = asyncio.run_coroutine_threadsafe(
-            save_appointment(script_url, customer_name, phone_number, preferred_time, note),
-            loop
-        )
-        success = future.result(timeout=12)
-        if success:
-            booking_alert = {"name": customer_name, "phone": phone_number, "time": preferred_time, "note": note}
-            return f"บันทึกและยืนยันคิวเรียบร้อย: ชื่อ {customer_name}, เบอร์ {phone_number}, วัน-เวลา {preferred_time}"
-        return "ระบบบันทึกขัดข้องชั่วคราว กรุณาแจ้งลูกค้าให้ติดต่อทางโทรศัพท์"
+    combined_knowledge = "\n\n".join(knowledge_parts) if knowledge_parts else "ยังไม่มีข้อมูลร้านค้าเพิ่มเติม"
 
-    # Tool 2: ส่งต่อแอดมิน (มีทุกแพ็กเกจ)
+    # 2. สร้าง Tools ตาม Feature Flag ของแพ็กเกจ
+    tools = []
+
     def request_human_admin(reason: str) -> str:
-        """เรียกใช้ฟังก์ชันนี้เมื่อลูกค้าต้องการคุยกับเจ้าหน้าที่/แอดมินโดยตรง หรือถามเรื่องที่ไม่มีในข้อมูลร้านค้า"""
-        nonlocal handover_alert
-        handover_alert = True
-        return "แจ้งเตือนแอดมินเรียบร้อยแล้ว"
+        """เรียกใช้ฟังก์ชันนี้เมื่อลูกค้าต้องการคุยกับแอดมิน/เจ้าของร้านโดยตรง หรือเป็นเคสด่วนที่ AI ตอบไม่ได้ (หากไม่มีเหตุผลให้ใส่ '-')"""
+        nonlocal handover_alert_to_admin
+        handover_alert_to_admin = (
+            f"🔔 แจ้งเตือนส่งต่อแอดมิน [{shop_name}]\n"
+            f"ลูกค้า: {user_id}\n"
+            f"ข้อความล่าสุด: {user_message}\n"
+            f"สาเหตุ: {reason}"
+        )
+        return "แจ้งแอดมินของร้านเรียบร้อยแล้ว กรุณารอเจ้าหน้าที่ติดต่อกลับสักครู่"
 
-    tools_list = [request_human_admin]
-    booking_rules = ""
+    tools.append(request_human_admin)
 
-    if config["enable_booking"]:
-        tools_list.append(book_queue)
-        booking_rules = """
-ขั้นตอนการจองคิวและการยืนยัน:
-1. สอบถามข้อมูลให้ครบ 3 อย่าง: (1) ชื่อ-นามสกุล (2) เบอร์โทรศัพท์ติดต่อกลับ (3) วันและเวลาที่สะดวก
-2. อ้างอิงจาก "วันและเวลาปัจจุบันของประเทศไทย" เพื่อแปลงวันนัดหมาย (เช่น "พรุ่งนี้", "วันศุกร์นี้") เป็นรูปแบบเต็มเสมอ เช่น "วันศุกร์ที่ 27 พฤศจิกายน 2569 เวลา 18:00 น." และเช็กเวลาเปิดทำการ
-3. เมื่อได้ข้อมูลครบแล้ว **อย่าเพิ่งเรียกฟังก์ชันบันทึกทันที** ให้สรุปรายละเอียดให้ลูกค้าตรวจสอบก่อน และขอให้พิมพ์ 'ยืนยัน' กลับมาอีกครั้ง
-4. ทันทีที่ลูกค้าตอบตกลงหรือพิมพ์ 'ยืนยัน' ให้เรียกฟังก์ชัน book_queue เพื่อบันทึกลงระบบทันที"""
+    if config.get("enable_booking") and config.get("apps_script_url"):
+        def confirm_booking(
+            customer_name: str,
+            phone: str,
+            service_name: str,
+            booking_date: str,
+            booking_time: str,
+            note: str
+        ) -> str:
+            """บันทึกการจองคิวลงตารางร้านค้า เรียกใช้เมื่อได้ข้อมูลครบและลูกค้ายืนยันแล้วเท่านั้น (หากไม่มีหมายเหตุให้ใส่ '-')"""
+            nonlocal booking_alert_to_admin
+            ok = save_booking_to_sheets(
+                apps_script_url=config["apps_script_url"],
+                customer_name=customer_name,
+                phone=phone,
+                service_name=service_name,
+                booking_date=booking_date,
+                booking_time=booking_time,
+                note=note,
+                user_id=user_id,
+            )
+            if ok:
+                booking_alert_to_admin = (
+                    f"📅 มีรายการจองคิวใหม่ [{shop_name}]\n"
+                    f"ชื่อลูกค้า: {customer_name}\n"
+                    f"เบอร์โทร: {phone}\n"
+                    f"บริการ: {service_name}\n"
+                    f"วัน-เวลา: {booking_date} เวลา {booking_time}\n"
+                    f"หมายเหตุ: {note}"
+                )
+                return "บันทึกคิวลงระบบเรียบร้อยแล้ว"
+            return "ขออภัย ระบบบันทึกคิวขัดข้องชั่วคราว กรุณาแจ้งแอดมินตรวจสอบ"
 
-    system_instruction = f"""คุณคือผู้ช่วยแอดมินประจำร้าน "{config['shop_name']}" ตอบแชตลูกค้าผ่าน LINE อย่างสุภาพ อบอุ่น กระชับ และเป็นมืออาชีพ
+        tools.append(confirm_booking)
 
-วันและเวลาปัจจุบันของประเทศไทย:
-{current_thai_time}
-
-ข้อมูลร้านค้า กฎระเบียบ และบริการทั้งหมด:
-{shop_knowledge}
-
-กฎการทำงานสำคัญ:
-1. ตอบคำถามโดยอ้างอิงจากข้อมูลร้านค้าด้านบนอย่างเคร่งครัด ห้ามแต่งเรื่องหรือประเมินราคาเองเด็ดขาด
-2. หากเป็นธุรกิจคลินิกหรือสุขภาพ ห้ามวินิจฉัยโรคหรือแนะนำยาเด็ดขาด ให้แนะนำเข้ามาพบแพทย์ที่คลินิก
-3. หากลูกค้าถามนอกเหนือจากข้อมูลที่มี หรือขอคุยกับเจ้าหน้าที่ ให้เรียกใช้ฟังก์ชัน request_human_admin และแจ้งลูกค้าอย่างสุภาพว่ากำลังส่งเรื่องให้แอดมินเข้ามาดูแลต่อ
-{booking_rules}"""
-
-    session_key = f"{shop_id}:{user_id}"
-    if session_key not in chat_histories:
-        chat_histories[session_key] = []
-
-    client = genai.Client(api_key=config["ai_api_key"])
-    gen_config = types.GenerateContentConfig(
-        system_instruction=system_instruction,
-        tools=tools_list,
-        temperature=0.3
+    # 3. สร้าง System Instruction
+    booking_rule = (
+        "- หากลูกค้าต้องการจองคิว ให้สอบถาม ชื่อ, เบอร์โทร, บริการที่ต้องการ, วันที่ และเวลา ให้ครบถ้วน จากนั้นทวนรายละเอียดให้ลูกค้าพิมพ์คำว่า 'ยืนยัน' ก่อน จึงค่อยเรียกใช้เครื่องมือ confirm_booking (หากไม่มีหมายเหตุ ให้ส่งค่า '-' ในช่อง note)"
+        if config.get("enable_booking")
+        else "- ร้านนี้ยังไม่เปิดระบบจองคิวอัตโนมัติ หากลูกค้าต้องการจองคิวให้เรียกใช้ request_human_admin เพื่อส่งต่อให้แอดมินรับเรื่อง"
     )
 
-    response = None
+    system_instruction = f"""คุณคือผู้ช่วยแอดมินอัจฉริยะของ '{shop_name}'
+เวลาปัจจุบันคือ: {_get_thai_now_text()}
+
+กฎการทำงาน:
+1. ตอบคำถามลูกค้าด้วยภาษาไทยที่สุภาพ เป็นกันเอง กระชับ และเข้าใจง่าย
+2. อ้างอิงข้อมูลจากฐานความรู้ของร้านด้านล่างนี้เป็นหลัก ห้ามแต่งราคาหรือโปรโมชันขึ้นมาเอง หากไม่มีข้อมูลให้แจ้งลูกค้าอย่างสุภาพและเรียกใช้ request_human_admin
+3. {booking_rule}
+
+=== ข้อมูลร้านค้าและบริการ ===
+{combined_knowledge}
+"""
+
+    # 4. เรียกใช้ Gemini พร้อมระบบ Fallback Model
+    client = genai.Client(api_key=config["ai_api_key"])
+    session_key = (shop_id, user_id)
     last_error = None
 
-    for idx, model_name in enumerate(config["models"]):
+    for idx, model_name in enumerate(config["models"], start=1):
         try:
-            chat = client.chats.create(
-                model=model_name,
-                history=chat_histories[session_key],
-                config=gen_config
-            )
+            chat = CHAT_SESSIONS.get(session_key)
+            if chat is None or getattr(chat, "_model", None) != model_name:
+                chat = client.chats.create(
+                    model=model_name,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_instruction,
+                        tools=tools,
+                        temperature=0.3,
+                    ),
+                )
+                CHAT_SESSIONS[session_key] = chat
+
             response = await asyncio.to_thread(chat.send_message, user_message)
-            chat_histories[session_key] = chat.get_history()[-10:]
-            break
+            reply_text = response.text.strip() if response.text else "ขออภัยครับ ระบบไม่สามารถประมวลผลคำตอบได้ในขณะนี้"
+            return reply_text, booking_alert_to_admin, handover_alert_to_admin
+
         except Exception as e:
             last_error = e
-            print(f"[{shop_id}] Attempt {idx+1} ({model_name}) failed: {e}")
-            await asyncio.sleep(0.5)
+            print(f"[{shop_id}] Attempt {idx} ({model_name}) failed: {e}")
+            CHAT_SESSIONS.pop(session_key, None)
 
-    if response is None:
-        raise last_error
-
-    reply_text = response.text or "รับเรื่องเรียบร้อยครับ หากมีข้อมูลสอบถามเพิ่มเติมแจ้งได้เลยนะครับ"
-    return reply_text, booking_alert, handover_alert
+    raise last_error
