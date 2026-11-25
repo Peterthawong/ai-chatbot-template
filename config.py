@@ -11,8 +11,8 @@ def _to_bool(val: str | None, default: bool = False) -> bool:
 
 def get_shop_config(shop_id: str) -> dict:
     prefix = shop_id.strip().upper()
-    line_token = os.getenv(f"{prefix}_LINE_TOKEN")
-    line_secret = os.getenv(f"{prefix}_LINE_SECRET")
+    line_token = os.getenv(f"{prefix}_LINE_CHANNEL_ACCESS_TOKEN") or os.getenv(f"{prefix}_LINE_TOKEN")
+    line_secret = os.getenv(f"{prefix}_LINE_CHANNEL_SECRET") or os.getenv(f"{prefix}_LINE_SECRET")
 
     if not line_token or not line_secret:
         raise HTTPException(status_code=404, detail=f"Shop '{shop_id}' not configured")
