@@ -109,32 +109,34 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
 {combined_knowledge}
 """
 
-    # 4. เรียกใช้ Gemini พร้อมระบบ Fallback Model และหน่วงเวลา Retry
+    # 4. เรียกใช้ Gemini พร้อมระบบ Retry ในโมเดลเดิมและ Fallback Model
     client = genai.Client(api_key=config["ai_api_key"])
     session_key = (shop_id, user_id)
 
-    for idx, model_name in enumerate(config["models"], start=1):
-        try:
-            chat = CHAT_SESSIONS.get(session_key)
-            if chat is None or getattr(chat, "_model", None) != model_name:
-                chat = client.chats.create(
-                    model=model_name,
-                    config=types.GenerateContentConfig(
-                        system_instruction=system_instruction,
-                        tools=tools,
-                        temperature=0.3,
-                    ),
-                )
-                CHAT_SESSIONS[session_key] = chat
+    for model_name in config["models"]:
+        for retry in range(3):  # ลองซ้ำในโมเดลเดิมสูงสุด 3 ครั้งเพื่อรักษา Chat Session
+            try:
+                chat = CHAT_SESSIONS.get(session_key)
+                if chat is None or getattr(chat, "_model", None) != model_name:
+                    chat = client.chats.create(
+                        model=model_name,
+                        config=types.GenerateContentConfig(
+                            system_instruction=system_instruction,
+                            tools=tools,
+                            temperature=0.3,
+                        ),
+                    )
+                    CHAT_SESSIONS[session_key] = chat
 
-            response = await asyncio.to_thread(chat.send_message, user_message)
-            reply_text = response.text.strip() if response.text else "ขออภัยครับ ระบบไม่สามารถประมวลผลคำตอบได้ในขณะนี้"
-            return reply_text, booking_alert_to_admin, handover_alert_to_admin
+                response = await asyncio.to_thread(chat.send_message, user_message)
+                reply_text = response.text.strip() if response.text else "ขออภัยครับ ระบบไม่สามารถประมวลผลคำตอบได้ในขณะนี้"
+                return reply_text, booking_alert_to_admin, handover_alert_to_admin
 
-        except Exception as e:
-            print(f"[{shop_id}] Attempt {idx} ({model_name}) failed: {e}")
-            CHAT_SESSIONS.pop(session_key, None)
-            if idx < len(config["models"]):
-                await asyncio.sleep(1.5)
+            except Exception as e:
+                print(f"[{shop_id}] Model {model_name} (try {retry + 1}/3) failed: {e}")
+                if retry < 2:
+                    await asyncio.sleep(1.5)  # รอ 1.5 วินาทีแล้วยิงซ้ำโดยไม่ลบ Session
+                else:
+                    CHAT_SESSIONS.pop(session_key, None)
 
     return "ขออภัยค่ะ ขณะนี้ระบบ AI มีผู้ใช้งานหนาแน่นชั่วคราว รบกวนพิมพ์ข้อความใหม่อีกครั้งในสักครู่นะคะ 🙏", None, None
