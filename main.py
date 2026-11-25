@@ -49,7 +49,7 @@ async def line_webhook(shop_id: str, request: Request):
                 await line_bot_api.reply_message(
                     ReplyMessageRequest(
                         reply_token=event.reply_token,
-                        messages=[TextMessage(text=f"รหัสรับแจ้งเตือน (User ID) ของคุณคือ:\n{user_id}\n\n(คัดลอกรหัสนี้ส่งให้ผู้ดูแลระบบเพื่อเปิดรับแจ้งเตือนได้เลยครับ)")]
+                        messages=[TextMessage(text=f"รหัสรับการแจ้งเตือน (User ID) ของคุณคือ:\n{user_id}\n\n(คัดลอกรหัสนี้ส่งให้ผู้ดูแลระบบเพื่อเปิดรับการแจ้งเตือนได้เลยครับ)")]
                     )
                 )
                 continue
@@ -64,14 +64,14 @@ async def line_webhook(shop_id: str, request: Request):
                 )
             )
 
-            # แจ้งเตือนแอดมินเมื่อมีการจองคิวใหม่ (แพ็กเกจ 11,900)
+            # แจ้งเตือนแอดมินเมื่อมีการจองคิวใหม่
             if booking_alert and config["admin_ids"]:
-                alert_msg = (
-                    f"🔔 [{config['shop_name']}] มีรายการนัดหมายใหม่!\n"
-                    f"• ชื่อลูกค้า: {booking_alert['name']}\n"
-                    f"• เบอร์โทร: {booking_alert['phone']}\n"
-                    f"• วัน-เวลาที่ขอ: {booking_alert['time']}\n"
-                    f"• หมายเหตุ: {booking_alert['note']}\n"
+                alert_msg = booking_alert if isinstance(booking_alert, str) else (
+                    f"📅 [{config['shop_name']}] มีรายการนัดหมายใหม่!\n"
+                    f"• ชื่อลูกค้า: {booking_alert.get('name', '-')}\n"
+                    f"• เบอร์โทร: {booking_alert.get('phone', '-')}\n"
+                    f"• วัน-เวลาที่ขอ: {booking_alert.get('time', '-')}\n"
+                    f"• หมายเหตุ: {booking_alert.get('note', '-')}\n"
                     f"กรุณาตรวจสอบใน Google Sheets เพื่อยืนยันคิวครับ"
                 )
                 for admin_id in config["admin_ids"]:
@@ -82,7 +82,7 @@ async def line_webhook(shop_id: str, request: Request):
                     except Exception as e:
                         print(f"Push booking alert failed: {e}")
 
-            # แจ้งเตือนแอดมินเมื่อบอทส่งต่อเคส (มีทุกแพ็กเกจ)
+            # แจ้งเตือนแอดมินเมื่อบอทส่งต่อเคส
             if handover_alert and config["admin_ids"]:
                 handover_msg = (
                     f"🙋‍♂️ [{config['shop_name']}] ลูกค้าขอติดต่อเจ้าหน้าที่\n"
