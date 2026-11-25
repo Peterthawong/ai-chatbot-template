@@ -165,7 +165,7 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
 เวลาปัจจุบันคือ: {_get_thai_now_text()}
 
 กฎการทำงาน:
-1. ตอบคำถามลูกค้าด้วยภาษาไทยที่สุภาพ เป็นกันเอง กระชับ และเข้าใจง่าย
+1. ตอบคำถามลูกค้าด้วยภาษาไทยที่สุภาพ เป็นกันเอง กระชับ และเข้าใจง่าย (ห้ามใช้ตัวหนา ** ในข้อความตอบกลับ)
 2. อ้างอิงข้อมูลจากฐานความรู้ของร้านด้านล่างนี้เป็นหลัก ห้ามแต่งราคาหรือโปรโมชันขึ้นมาเอง หากไม่มีข้อมูลหรือลูกค้าต้องการคุยกับแอดมินโดยตรง ให้แจ้งลูกค้าอย่างสุภาพและใส่แท็ก [HANDOVER:ระบุสาเหตุสั้นๆ] ไว้บรรทัดสุดท้าย
 3. {booking_rule}
 
@@ -229,9 +229,10 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
     ]
     CHAT_HISTORIES[session_key] = new_history[-8:]
 
+    # 6. ดึงข้อมูลจากแท็กคำสั่งและลบแท็กทั้งหมดออกจากข้อความลูกค้า
     if "[CANCEL_BOOKING]" in raw_text:
         PENDING_BOOKINGS.pop(session_key, None)
-        raw_text = raw_text.replace("[CANCEL_BOOKING]", "").strip()
+        raw_text = re.sub(r"\[CANCEL_BOOKING\]", "", raw_text, flags=re.IGNORECASE).strip()
 
     draft_match = re.search(r"\[BOOKING_DRAFT:(\{.*?\})\]", raw_text, re.DOTALL)
     if draft_match:
@@ -239,18 +240,6 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
             PENDING_BOOKINGS[session_key] = json.loads(draft_match.group(1))
         except Exception as parse_err:
             print(f"[{shop_id}] JSON parse error: {parse_err}")
-        raw_text = re.sub(r"\[BOOKING_DRAFT:\{.*?\}\]", "", raw_text, flags=re.DOTALL).strip()
+    raw_text = re.sub(r"\[BOOKING_DRAFT:.*?\]", "", raw_text, flags=re.DOTALL).strip()
 
-    handover_match = re.search(r"\[HANDOVER:(.*?)\]", raw_text, re.DOTALL)
-    if handover_match:
-        reason = handover_match.group(1).strip()
-        handover_alert_to_admin = (
-            f"🔔 แจ้งเตือนส่งต่อแอดมิน [{shop_name}]\n"
-            f"ลูกค้า: {user_id}\n"
-            f"ข้อความล่าสุด: {user_message}\n"
-            f"สาเหตุ: {reason}"
-        )
-        raw_text = raw_text.replace("**", "").strip()
-
-    reply_text = raw_text if raw_text else "ขออภัยค่ะ ระบบไม่สามารถประมวลผลคำตอบได้ในขณะนี้"
-    return reply_text, booking_alert_to_admin, handover_alert_to_admin
+    handover_match = re.search(r"\[HANDOVER
