@@ -13,7 +13,7 @@ from sheets_service import get_shop_knowledge, save_booking_to_sheets
 CHAT_HISTORIES: dict[tuple[str, str], list[dict[str, str]]] = {}
 PENDING_BOOKINGS: dict[tuple[str, str], dict] = {}
 KNOWLEDGE_CACHE: dict[str, tuple[float, str]] = {}
-CACHE_TTL_SECONDS = 900  # จำข้อมูลร้านไว้ 15 นาที
+CACHE_TTL_SECONDS = 300  # จำข้อมูลร้านไว้ 5 นาที
 
 GROQ_PRIMARY_MODELS = [
     "openai/gpt-oss-120b",
@@ -27,12 +27,14 @@ THAI_MONTHS = [
     "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"
 ]
 
+
 def _get_thai_now_text() -> str:
     now = datetime.now(THAI_TZ)
     day_name = THAI_DAYS[now.weekday()]
     month_name = THAI_MONTHS[now.month]
     be_year = now.year + 543
     return f"วัน{day_name}ที่ {now.day} {month_name} พ.ศ. {be_year} (ค.ศ. {now.year}) เวลา {now.strftime('%H:%M')} น."
+
 
 async def _get_cached_knowledge(shop_id: str, apps_script_url: str) -> str:
     now = time.time()
@@ -50,6 +52,7 @@ async def _get_cached_knowledge(shop_id: str, apps_script_url: str) -> str:
     except Exception as e:
         print(f"[{shop_id}] Sheets fetch timeout/error: {e}")
     return cached[1] if cached else ""
+
 
 async def _call_groq(
     groq_api_key: str,
@@ -91,6 +94,7 @@ async def _call_groq(
                 print(f"[{shop_id}] Groq ({model}) failed: {e}")
     return None
 
+
 async def _call_gemini_fallback(
     config: dict,
     system_instruction: str,
@@ -131,6 +135,7 @@ async def _call_gemini_fallback(
             print(f"[{shop_id}] Gemini fallback ({model_name}) failed after {time.time() - t0:.2f}s: {e}")
     return None
 
+
 async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[str, str | None, str | None]:
     t0 = time.time()
     shop_id = config["shop_id"]
@@ -157,6 +162,8 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
                     booking_time=b.get("booking_time", "-"),
                     note=b.get("note", "-"),
                     user_id=user_id,
+                    shop_id=shop_id,
+                    shop_name=shop_name,
                 )
             )
             booking_alert_to_admin = (
@@ -217,7 +224,7 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
     history = CHAT_HISTORIES.get(session_key, [])
     raw_text: str | None = None
 
-    # 3. ด่านที่ 1: ยิง Groq (openai/gpt-oss-120b) เป็นตัวหลักเพื่อความเร็วสูงสุด (~1 วินาที)
+    # 3. ด่านที่ 1: ยิง Groq เป็นตัวหลักเพื่อความเร็วสูงสุด
     groq_key = config.get("groq_api_key") or os.getenv("GROQ_API_KEY", "").strip()
     if groq_key:
         raw_text = await _call_groq(
