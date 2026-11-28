@@ -60,7 +60,7 @@ async def line_webhook(shop_id: str, request: Request):
             await line_bot_api.reply_message(
                 ReplyMessageRequest(
                     reply_token=event.reply_token,
-                    messages=[TextMessage(text=reply_text)]
+                    messages=[TextMessage(text=reply_text.strip())]
                 )
             )
 
