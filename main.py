@@ -1,7 +1,10 @@
 import asyncio
+import logging
+import os
 import time
 
 from fastapi import FastAPI, Request, HTTPException
+from fastapi.responses import JSONResponse
 from linebot.v3 import WebhookParser
 from linebot.v3.exceptions import InvalidSignatureError
 from linebot.v3.messaging import (
@@ -13,8 +16,13 @@ from linebot.v3.messaging import (
     TextMessage
 )
 from linebot.v3.webhooks import MessageEvent, TextMessageContent
+from ai_agent import SYSTEM_ERROR_REPLY
 from config import discover_shop_ids, get_shop_config, inspect_shop_env
+from logging_config import setup_logging
 from ai_agent import ask_shop_ai, clear_knowledge_cache
+
+setup_logging()
+logger = logging.getLogger(__name__)
 
 app = FastAPI(title="Multi-Tenant AI Chatbot Engine")
 
@@ -23,6 +31,77 @@ PUSH_COUNTER = {}
 @app.get("/")
 async def health_check():
     return {"status": "ok", "service": "AI Chatbot Template Running"}
+
+async def _notify_admins_of_failure(config, reason, exc):
+    if not config.get("admin_ids") or not config.get("line_token"):
+        return
+    text = (
+        "\u26a0\ufe0f \u0e23\u0e30\u0e1a\u0e1a\u0e02\u0e31\u0e14\u0e02\u0e49\u0e2d\u0e07 [%s]\n"
+        "\u0e2a\u0e32\u0e40\u0e2b\u0e15\u0e38: %s\n"
+        "\u0e1b\u0e23\u0e30\u0e40\u0e20\u0e17: %s"
+    ) % (config.get("shop_name", "-"), reason[:120], type(exc).__name__)
+    try:
+        line_config = Configuration(access_token=config["line_token"])
+        async with AsyncApiClient(line_config) as api_client:
+            api = AsyncMessagingApi(api_client)
+            for admin_id in config["admin_ids"]:
+                await api.push_message(PushMessageRequest(to=admin_id, messages=[TextMessage(text=text)]))
+                PUSH_COUNTER[config["shop_id"]] = PUSH_COUNTER.get(config["shop_id"], 0) + 1
+    except Exception as notify_exc:
+        logger.error("[%s] admin failure notification failed: %r", config.get("shop_id", "-"), notify_exc)
+
+
+@app.exception_handler(Exception)
+async def unhandled_error_handler(request: Request, exc: Exception):
+    path = request.url.path
+    logger.exception("unhandled error on %s", path)
+
+    parts = [p for p in path.split("/") if p]
+    shop_id = parts[1] if len(parts) >= 2 and parts[0] == "bot" else ""
+
+    shop_config = None
+    if shop_id:
+        try:
+            shop_config = get_shop_config(shop_id)
+        except Exception:
+            shop_config = None
+
+    reply_token = ""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if isinstance(body, dict):
+        for event in body.get("events", []):
+            if isinstance(event, dict) and event.get("replyToken"):
+                reply_token = event["replyToken"]
+                break
+
+    reply_sent = False
+    if shop_config and reply_token:
+        try:
+            line_config = Configuration(access_token=shop_config["line_token"])
+            async with AsyncApiClient(line_config) as api_client:
+                api = AsyncMessagingApi(api_client)
+                await api.reply_message(
+                    ReplyMessageRequest(
+                        reply_token=reply_token,
+                        messages=[TextMessage(text=SYSTEM_ERROR_REPLY)],
+                    )
+                )
+            reply_sent = True
+            logger.info("[%s] sent system-error reply to customer", shop_id)
+        except Exception as reply_exc:
+            logger.error("[%s] failed to send system-error reply: %r", shop_id, reply_exc)
+
+    if shop_config and os.getenv("ALERT_ON_ERROR", "true").strip().lower() in ("true", "1", "yes", "on"):
+        await _notify_admins_of_failure(shop_config, "webhook " + path, exc)
+
+    return JSONResponse(
+        status_code=200,
+        content={"status": "handled", "reply_sent": reply_sent, "shop_id": shop_id},
+    )
+
 
 @app.get("/health/{shop_id}")
 async def shop_health(shop_id: str, ping: bool = False):
@@ -94,17 +173,18 @@ async def shop_health(shop_id: str, ping: bool = False):
 @app.on_event("startup")
 async def log_shops_on_startup():
     shops = discover_shop_ids()
-    print("=" * 64)
-    print("shop prefixes detected: %d" % len(shops))
+    logger.info("=" * 64)
+    logger.info("shop prefixes detected: %d" % len(shops))
     for prefix in sorted(shops):
         info = inspect_shop_env(prefix)
         token_ok = info["fields"]["LINE_CHANNEL_ACCESS_TOKEN"] != "MISSING" or info["fields"]["LINE_TOKEN"] != "MISSING"
-        print("  %-18s %-10s %d env vars" % (prefix, "OK" if token_ok else "INCOMPLETE", len(shops[prefix])))
+        log_fn = logger.info if token_ok else logger.warning
+        log_fn("  %-18s %-10s %d env vars" % (prefix, "OK" if token_ok else "INCOMPLETE", len(shops[prefix])))
         for warning in info["warnings"]:
-            print("      warning: %s" % warning)
+            logger.warning("      warning: %s" % warning)
     if not shops:
-        print("  none. add <SHOP>_LINE_CHANNEL_ACCESS_TOKEN and <SHOP>_LINE_CHANNEL_SECRET")
-    print("=" * 64)
+        logger.info("  none. add <SHOP>_LINE_CHANNEL_ACCESS_TOKEN and <SHOP>_LINE_CHANNEL_SECRET")
+    logger.info("=" * 64)
 
 
 @app.post("/bot/{shop_id}/webhook")
@@ -180,7 +260,7 @@ async def line_webhook(shop_id: str, request: Request):
                         )
                         PUSH_COUNTER[config["shop_id"]] = PUSH_COUNTER.get(config["shop_id"], 0) + 1
                     except Exception as e:
-                        print(f"Push booking alert failed: {e}")
+                        logger.warning(f"Push booking alert failed: {e}")
 
             # แจ้งเตือนแอดมินเมื่อบอทส่งต่อเคส
             if handover_alert and config["admin_ids"]:
@@ -196,6 +276,6 @@ async def line_webhook(shop_id: str, request: Request):
                         )
                         PUSH_COUNTER[config["shop_id"]] = PUSH_COUNTER.get(config["shop_id"], 0) + 1
                     except Exception as e:
-                        print(f"Push handover alert failed: {e}")
+                        logger.warning(f"Push handover alert failed: {e}")
 
     return "OK"

@@ -1,6 +1,9 @@
+import logging
 import time
 import json
 import httpx
+
+logger = logging.getLogger(__name__)
 
 async def get_shop_knowledge(shop_id: str, apps_script_url: str, raise_on_error: bool = False) -> str:
     # Fresh fetch every call; single-layer cache lives in ai_agent.py
@@ -28,7 +31,7 @@ async def get_shop_knowledge(shop_id: str, apps_script_url: str, raise_on_error:
 
             return text
     except Exception as e:
-        print(f"[{shop_id}] Error fetching sheets knowledge: {type(e).__name__}: {e}")
+        logger.error(f"[{shop_id}] Error fetching sheets knowledge: {type(e).__name__}: {e}")
         if raise_on_error:
             raise
         return ""
@@ -71,16 +74,16 @@ def save_booking_to_sheets(
         with httpx.Client(timeout=15.0, follow_redirects=True) as client:
             resp = client.post(apps_script_url, json=payload)
             if resp.status_code not in (200, 201):
-                print(f"[{shop_id}] Unexpected sheets response status: {resp.status_code}")
+                logger.warning(f"[{shop_id}] Unexpected sheets response status: {resp.status_code}")
                 return False
             try:
                 body = resp.json()
                 if isinstance(body, dict) and body.get("ok") is False:
-                    print(f"[{shop_id}] Sheets script rejected booking: {body}")
+                    logger.warning(f"[{shop_id}] Sheets script rejected booking: {body}")
                     return False
             except Exception:
                 pass
             return True
     except Exception as e:
-        print(f"[{shop_id}] Error saving booking to sheets: {e}")
+        logger.error(f"[{shop_id}] Error saving booking to sheets: {e}")
         return False

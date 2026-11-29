@@ -4,10 +4,13 @@ import time
 import json
 import httpx
 import asyncio
+import logging
 from datetime import datetime, timezone, timedelta
 from google import genai
 from google.genai import types
 from sheets_service import get_shop_knowledge, save_booking_to_sheets
+
+logger = logging.getLogger(__name__)
 
 # เก็บประวัติแชท (จำ 8 ข้อความล่าสุด), คิวรอยืนยัน และ Cache ข้อมูลร้านใน RAM
 CHAT_HISTORIES: dict[tuple[str, str], list[dict[str, str]]] = {}
@@ -57,7 +60,7 @@ async def _get_cached_knowledge(shop_id: str, apps_script_url: str) -> str:
             KNOWLEDGE_CACHE[cache_key] = (now + CACHE_TTL_SECONDS, fresh_text)
             return fresh_text
     except Exception as e:
-        print(f"[{shop_id}] Sheets fetch timeout/error: {e}")
+        logger.warning(f"[{shop_id}] Sheets fetch timeout/error: {e}")
     # return stale value but do NOT extend its TTL
     return cached[1] if cached else ""
 
@@ -177,6 +180,8 @@ def _parse_booking_time(raw_value: str):
     return None
 
 
+SYSTEM_ERROR_REPLY = "\u0e02\u0e2d\u0e2d\u0e20\u0e31\u0e22\u0e04\u0e48\u0e30 \u0e23\u0e30\u0e1a\u0e1a\u0e02\u0e31\u0e14\u0e02\u0e49\u0e2d\u0e07\u0e0a\u0e31\u0e48\u0e27\u0e04\u0e23\u0e32\u0e27 \U0001f64f\n\u0e01\u0e23\u0e38\u0e13\u0e32\u0e1e\u0e34\u0e21\u0e1e\u0e4c\u0e02\u0e49\u0e2d\u0e04\u0e27\u0e32\u0e21\u0e43\u0e2b\u0e21\u0e48\u0e2d\u0e35\u0e01\u0e04\u0e23\u0e31\u0e49\u0e07\u0e43\u0e19\u0e2d\u0e35\u0e01\u0e2a\u0e31\u0e01\u0e04\u0e23\u0e39\u0e48\u0e19\u0e30\u0e04\u0e30"
+
 BOOKING_SAVE_TIMEOUT = float(os.getenv("BOOKING_SAVE_TIMEOUT", "10"))
 
 _MSG_OK_CUSTOMER = "✅ บันทึกการจองคิวเรียบร้อยแล้วค่ะ!\n\n%(summary)s\n\nขอบคุณที่ใช้บริการ '%(shop)s' ค่ะ 🙏"
@@ -243,10 +248,10 @@ async def _commit_booking(config: dict, session_key: tuple, user_id: str):
         elif parsed_date > today + timedelta(days=BOOKING_MAX_DAYS_AHEAD):
             reason = "date too far ahead %s" % (parsed_date.isoformat(),)
         if reason:
-            print(f"[{shop_id}] Booking blocked: {reason}")
+            logger.warning(f"[{shop_id}] Booking blocked: {reason}")
             PENDING_BOOKINGS[session_key]["booking_date"] = ""
             shown_date = _thai_date_text(parsed_date) if parsed_date else (raw_date or "-")
-            print(f"[{shop_id}] Bad-date reply shows {shown_date!r} vs today {_thai_date_text(today)!r}")
+            logger.info(f"[{shop_id}] Bad-date reply shows {shown_date!r} vs today {_thai_date_text(today)!r}")
             return _MSG_BAD_DATE_CUSTOMER % {"date": shown_date, "today": _thai_date_text(today)}, (
                 _MSG_BAD_DATE_ADMIN
                 % {"shop": shop_name, "summary": _booking_summary(booking), "date": raw_date or "-"}
@@ -257,7 +262,7 @@ async def _commit_booking(config: dict, session_key: tuple, user_id: str):
     if parsed_time:
         booking["booking_time"] = parsed_time
     else:
-        print(f"[{shop_id}] Booking time not normalised: {raw_time!r}")
+        logger.warning(f"[{shop_id}] Booking time not normalised: {raw_time!r}")
 
     summary = _booking_summary(booking)
     ok = False
@@ -279,11 +284,11 @@ async def _commit_booking(config: dict, session_key: tuple, user_id: str):
             timeout=BOOKING_SAVE_TIMEOUT,
         )
     except Exception as e:
-        print(f"[{shop_id}] Booking save failed or timed out: {e!r}")
+        logger.error(f"[{shop_id}] Booking save failed or timed out: {e!r}")
         ok = False
 
     if not ok:
-        print(f"[{shop_id}] Booking NOT saved - keeping draft for retry")
+        logger.error(f"[{shop_id}] Booking NOT saved - keeping draft for retry")
         return _MSG_FAIL_CUSTOMER, (_MSG_FAIL_ADMIN % {"shop": shop_name, "summary": summary})
 
     PENDING_BOOKINGS.pop(session_key, None)
@@ -327,10 +332,10 @@ async def _call_groq(
                 res.raise_for_status()
                 data = res.json()
                 text = data["choices"][0]["message"]["content"].strip()
-                print(f"[{shop_id}] Groq ({model}) responded in {time.time() - t0:.2f}s")
+                logger.info(f"[{shop_id}] Groq ({model}) responded in {time.time() - t0:.2f}s")
                 return text
             except Exception as e:
-                print(f"[{shop_id}] Groq ({model}) failed: {e}")
+                logger.warning(f"[{shop_id}] Groq ({model}) failed: {e}")
     return None
 
 
@@ -370,12 +375,12 @@ async def _call_openai(
                 data = res.json()
                 text = (data["choices"][0]["message"]["content"] or "").strip()
                 if not text:
-                    print(f"[{shop_id}] OpenAI ({model}) returned empty text")
+                    logger.warning(f"[{shop_id}] OpenAI ({model}) returned empty text")
                     continue
-                print(f"[{shop_id}] OpenAI ({model}) responded in {time.time() - t0:.2f}s")
+                logger.info(f"[{shop_id}] OpenAI ({model}) responded in {time.time() - t0:.2f}s")
                 return text
             except Exception as e:
-                print(f"[{shop_id}] OpenAI ({model}) failed: {e}")
+                logger.warning(f"[{shop_id}] OpenAI ({model}) failed: {e}")
     return None
 
 
@@ -413,10 +418,10 @@ async def _call_gemini_fallback(
                 ),
             )
             if response.text:
-                print(f"[{shop_id}] Gemini fallback ({model_name}) responded in {time.time() - t_call:.2f}s (total {time.time() - t0:.2f}s)")
+                logger.info(f"[{shop_id}] Gemini fallback ({model_name}) responded in {time.time() - t_call:.2f}s (total {time.time() - t0:.2f}s)")
                 return response.text.strip()
         except Exception as e:
-            print(f"[{shop_id}] Gemini fallback ({model_name}) failed after {time.time() - t0:.2f}s: {e}")
+            logger.warning(f"[{shop_id}] Gemini fallback ({model_name}) failed after {time.time() - t0:.2f}s: {e}")
     return None
 
 
@@ -435,7 +440,7 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
     if config.get("enable_booking") and config.get("apps_script_url"):
         if _looks_like_confirm(clean_msg) and session_key in PENDING_BOOKINGS:
             reply_text, booking_alert_to_admin = await _commit_booking(config, session_key, user_id)
-            print(f"[{shop_id}] Fast-path booking handled in {time.time() - t0:.2f}s")
+            logger.info(f"[{shop_id}] Fast-path booking handled in {time.time() - t0:.2f}s")
             return reply_text, booking_alert_to_admin, None
 
     # 1. ดึงข้อมูลความรู้ของร้านจาก RAM Cache
@@ -489,7 +494,7 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
     for provider in PROVIDER_ORDER:
         if provider == "openai":
             if not openai_key:
-                print(f"[{shop_id}] provider=openai skipped: OPENAI_API_KEY not set")
+                logger.warning(f"[{shop_id}] provider=openai skipped: OPENAI_API_KEY not set")
                 continue
             raw_text = await _call_openai(
                 api_key=openai_key,
@@ -502,7 +507,7 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
             )
         elif provider == "groq":
             if not groq_key:
-                print(f"[{shop_id}] provider=groq skipped: GROQ_API_KEY not set")
+                logger.warning(f"[{shop_id}] provider=groq skipped: GROQ_API_KEY not set")
                 continue
             raw_text = await _call_groq(
                 groq_api_key=groq_key,
@@ -523,15 +528,15 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
                 timeout_ms=int(os.getenv("GEMINI_TIMEOUT_MS", "8000")),
             )
         else:
-            print(f"[{shop_id}] unknown provider '{provider}' in AI_PROVIDER_ORDER, skipped")
+            logger.warning(f"[{shop_id}] unknown provider '{provider}' in AI_PROVIDER_ORDER, skipped")
             continue
 
         if raw_text:
-            print(f"[{shop_id}] answered by {provider}")
+            logger.info(f"[{shop_id}] answered by {provider}")
             break
 
     if not raw_text:
-        print(f"[{shop_id}] ALL PROVIDERS FAILED order={PROVIDER_ORDER} " f"openai={'yes' if openai_key else 'no'} groq={'yes' if groq_key else 'no'} " f"gemini={'yes' if config.get('ai_api_key') else 'no'}")
+        logger.error(f"[{shop_id}] ALL PROVIDERS FAILED order={PROVIDER_ORDER} " f"openai={'yes' if openai_key else 'no'} groq={'yes' if groq_key else 'no'} " f"gemini={'yes' if config.get('ai_api_key') else 'no'}")
         return "ขออภัยค่ะ ขณะนี้ระบบ AI มีผู้ใช้งานหนาแน่นชั่วคราว รบกวนพิมพ์ข้อความใหม่อีกครั้งในสักครู่นะคะ 🙏", None, None
 
     # 5. บันทึกประวัติแชท (เก็บสูงสุด 8 ข้อความล่าสุด)
@@ -561,7 +566,7 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
         try:
             PENDING_BOOKINGS[session_key] = json.loads(draft_match.group(1))
         except Exception as parse_err:
-            print(f"[{shop_id}] JSON parse error: {parse_err}")
+            logger.warning(f"[{shop_id}] JSON parse error: {parse_err}")
     raw_text = re.sub(r"\[BOOKING_DRAFT:.*?\]", "", raw_text, flags=re.DOTALL).strip()
 
     handover_match = re.search(r"\[HANDOVER:(.*?)\]", raw_text, re.DOTALL)
@@ -580,7 +585,7 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
 
     if confirm_requested:
         commit_reply, commit_alert = await _commit_booking(config, session_key, user_id)
-        print(f"[{shop_id}] AI-path booking commit in {time.time() - t0:.2f}s")
+        logger.info(f"[{shop_id}] AI-path booking commit in {time.time() - t0:.2f}s")
         return commit_reply, commit_alert, None
 
     reply_text = raw_text if raw_text else "ขออภัยค่ะ ระบบไม่สามารถประมวลผลคำตอบได้ในขณะนี้"
