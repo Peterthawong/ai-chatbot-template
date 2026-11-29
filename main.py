@@ -30,6 +30,50 @@ logger = logging.getLogger(__name__)
 app = FastAPI(title="Multi-Tenant AI Chatbot Engine")
 
 PUSH_COUNTER = {}
+RATE_USER_PER_MIN = int(os.getenv("RATE_USER_PER_MIN", "40"))
+RATE_SHOP_PER_MIN = int(os.getenv("RATE_SHOP_PER_MIN", "400"))
+RATE_NOTICE_INTERVAL = float(os.getenv("RATE_NOTICE_INTERVAL", "30"))
+
+_USER_HITS = {}
+_SHOP_HITS = {}
+_RATE_NOTICE_TS = {}
+
+_MSG_RATE_LIMITED = (
+    "\u0e1e\u0e34\u0e21\u0e1e\u0e4c\u0e16\u0e35\u0e48\u0e40\u0e01\u0e34\u0e19\u0e44\u0e1b\u0e19\u0e30\u0e04\u0e30 \uD83D\uDE4F\n"
+    "\u0e01\u0e23\u0e38\u0e13\u0e32\u0e23\u0e2d\u0e2a\u0e31\u0e01\u0e04\u0e23\u0e39\u0e48\u0e41\u0e25\u0e49\u0e27\u0e1e\u0e34\u0e21\u0e1e\u0e4c\u0e43\u0e2b\u0e21\u0e48\u0e2d\u0e35\u0e01\u0e04\u0e23\u0e31\u0e49\u0e07\u0e19\u0e30\u0e04\u0e30"
+)
+
+
+def _rate_allow(bucket: dict, key: str, limit: int, now: float) -> tuple:
+    """Fixed-window counter. Returns (allowed, retry_after_seconds)."""
+    window = int(now // 60)
+    entry = bucket.get(key)
+    if entry is None or entry[0] != window:
+        bucket[key] = (window, 1)
+        return True, 0
+    if entry[1] < limit:
+        bucket[key] = (window, entry[1] + 1)
+        return True, 0
+    return False, int(60 - (now % 60)) + 1
+
+
+def _should_notify_rate(shop_id: str, user_id: str, now: float) -> bool:
+    key = shop_id + "|" + user_id
+    last = _RATE_NOTICE_TS.get(key, 0.0)
+    if now - last < RATE_NOTICE_INTERVAL:
+        return False
+    _RATE_NOTICE_TS[key] = now
+    return True
+
+
+def _prune_rate_buckets(now: float) -> None:
+    window = int(now // 60)
+    for bucket in (_USER_HITS, _SHOP_HITS):
+        stale = [k for k, v in bucket.items() if v[0] != window]
+        for k in stale:
+            bucket.pop(k, None)
+
+
 PENDING_ALERT_TS = {}
 ADMIN_API_KEY = os.getenv("ADMIN_API_KEY", "").strip()
 PENDING_ALERT_INTERVAL = int(os.getenv("PENDING_ALERT_INTERVAL", "3600"))
@@ -336,6 +380,7 @@ async def line_webhook(shop_id: str, request: Request):
             user_id = event.source.user_id
             user_text = event.message.text.strip()
 
+
             # คำสั่งเช็ก User ID สำหรับเจ้าของร้าน
             if user_text.lower() == "/myid":
                 await line_bot_api.reply_message(
@@ -357,6 +402,27 @@ async def line_webhook(shop_id: str, request: Request):
                 )
                 continue
 
+            now_ts = time.time()
+            _prune_rate_buckets(now_ts)
+            allowed_user, retry_after = _rate_allow(_USER_HITS, f"{config['shop_id']}|{user_id}", RATE_USER_PER_MIN, now_ts)
+            allowed_shop, retry_after_shop = _rate_allow(_SHOP_HITS, config["shop_id"], RATE_SHOP_PER_MIN, now_ts)
+            if not allowed_user or not allowed_shop:
+                wait_s = max(retry_after, retry_after_shop)
+                logger.warning(
+                    "[%s] rate limited user=%s user_ok=%s shop_ok=%s",
+                    config["shop_id"], user_id, allowed_user, allowed_shop,
+                )
+                if _should_notify_rate(config["shop_id"], user_id, now_ts):
+                    try:
+                        await line_bot_api.reply_message(
+                            ReplyMessageRequest(
+                                reply_token=event.reply_token,
+                                messages=[TextMessage(text=_MSG_RATE_LIMITED)],
+                            )
+                        )
+                    except Exception as exc:
+                        logger.warning("[%s] rate-limit notice failed: %r", config["shop_id"], exc)
+                continue
             # ประมวลผลคำตอบด้วย AI
             reply_text, booking_alert, handover_alert = await ask_shop_ai(config, user_id, user_text)
 
