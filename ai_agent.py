@@ -64,6 +64,91 @@ def clear_knowledge_cache(shop_id: str) -> int:
 
 
 
+BOOKING_SAVE_TIMEOUT = float(os.getenv("BOOKING_SAVE_TIMEOUT", "10"))
+
+_MSG_OK_CUSTOMER = "✅ บันทึกการจองคิวเรียบร้อยแล้วค่ะ!\n\n%(summary)s\n\nขอบคุณที่ใช้บริการ '%(shop)s' ค่ะ 🙏"
+_MSG_OK_ADMIN = '📅 มีรายการจองคิวใหม่ [%(shop)s]\n%(summary)s'
+_MSG_FAIL_ADMIN = '⚠️ บันทึกคิวลง Google Sheets ไม่สำเร็จ [%(shop)s]\n%(summary)s\nกรุณาบันทึกคิวด้วยตนเอง และตรวจสอบ Apps Script / สิทธิ์ชีตด้วยครับ'
+_MSG_FAIL_CUSTOMER = 'ขออภัยค่ะ ระบบบันทึกคิวขัดข้องชั่วคราว 🙏\nการจองของท่านยังไม่ถูกบันทึก เจ้าหน้าที่จะรีบติดต่อกลับโดยเร็วค่ะ\nหรือพิมพ์ "ยืนยัน" อีกครั้งเพื่อลองใหม่นะคะ'
+_MSG_NO_DRAFT = 'ไม่พบข้อมูลการจองที่รอยืนยันค่ะ รบวนแจ้งชื่อ เบอร์โทร บริการ และวัน-เวลาที่ต้องการอีกครั้งนะคะ'
+_MSG_SUMMARY = 'ชื่อลูกค้า: %(name)s\nเบอร์โทร: %(phone)s\nบริการ: %(service)s\nวัน-เวลา: %(date)s เวลา %(time)s\nหมายเหตุ: %(note)s'
+_MSG_PENDING_NOTE = '- มีรายการจองที่รอยืนยันอยู่แล้ว ข้อมูลคือ: %(data)s\n- หากลูกค้ายืนยัน (เช่น "ยืนยัน", "โอเค", "ตกลง", "ใช่", "ได้เลย") ให้ตอบสั้น ๆ ว่ากำลังบันทึกคิวให้ และแนบแท็ก [BOOKING_CONFIRM] ไว้บรรทัดสุดท้าย\n- หากลูกค้าขอแก้ไขหรือเปลี่ยนข้อมูล ให้ถามเฉพาะช่องที่ต้องแก้ แล้วแนบแท็ก [BOOKING_DRAFT:...] ใหม่ทั้งก้อน\n- ห้ามถามชื่อ-เบอร์ซ้ำ หากมีข้อมูลอยู่ในรายการที่รอยืนยันแล้ว'
+
+_CONFIRM_WORDS = 'ยืนยัน|ตกลง|โอเค|ok|okay|yes|ใช่|จองเลย|คับ|คร้าบ|ได้เลย|เค'.split("|")
+_DENY_WORDS = 'ไม่|ยกเลิก|ขอแก้|ขอเปลี่ยน|ขอเพิ่ม|เดี๋ยว|รอ|ก่อน'.split("|")
+_PARTICLES = 'ครับ|ค่ะ|คะ|นะ|จ้า|จ้ะ|เนอะ|ด้วย'.split("|")
+
+_NON_THAI = re.compile("[^0-9a-zA-Z" + chr(0x0E00) + "-" + chr(0x0E7F) + "]+")
+
+
+def _normalize_thai(text: str) -> str:
+    t = _NON_THAI.sub("", (text or "").lower())
+    for particle in _PARTICLES:
+        t = t.replace(particle, "")
+    return t
+
+
+def _looks_like_confirm(text: str) -> bool:
+    t = _normalize_thai(text)
+    if not t:
+        return False
+    if any(d in t for d in _DENY_WORDS):
+        return False
+    return any(w in t for w in _CONFIRM_WORDS)
+
+
+def _booking_summary(b: dict) -> str:
+    return _MSG_SUMMARY % {
+        "name": b.get("customer_name", "-"),
+        "phone": b.get("phone", "-"),
+        "service": b.get("service_name", "-"),
+        "date": b.get("booking_date", "-"),
+        "time": b.get("booking_time", "-"),
+        "note": b.get("note", "-"),
+    }
+
+
+async def _commit_booking(config: dict, session_key: tuple, user_id: str):
+    shop_id = config["shop_id"]
+    shop_name = config["shop_name"]
+    b = PENDING_BOOKINGS.get(session_key)
+    if not b:
+        return _MSG_NO_DRAFT, None
+
+    summary = _booking_summary(b)
+    ok = False
+    try:
+        ok = await asyncio.wait_for(
+            asyncio.to_thread(
+                save_booking_to_sheets,
+                apps_script_url=config.get("apps_script_url", ""),
+                customer_name=b.get("customer_name", "-"),
+                phone=b.get("phone", "-"),
+                service_name=b.get("service_name", "-"),
+                booking_date=b.get("booking_date", "-"),
+                booking_time=b.get("booking_time", "-"),
+                note=b.get("note", "-"),
+                user_id=user_id,
+                shop_id=shop_id,
+                shop_name=shop_name,
+            ),
+            timeout=BOOKING_SAVE_TIMEOUT,
+        )
+    except Exception as e:
+        print(f"[{shop_id}] Booking save failed or timed out: {e}")
+        ok = False
+
+    if not ok:
+        print(f"[{shop_id}] Booking NOT saved - keeping draft for retry")
+        return _MSG_FAIL_CUSTOMER, (_MSG_FAIL_ADMIN % {"shop": shop_name, "summary": summary})
+
+    PENDING_BOOKINGS.pop(session_key, None)
+    return (
+        _MSG_OK_CUSTOMER % {"shop": shop_name, "summary": summary},
+        _MSG_OK_ADMIN % {"shop": shop_name, "summary": summary},
+    )
+
+
 async def _call_groq(
     groq_api_key: str,
     system_instruction: str,
@@ -156,44 +241,12 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
     clean_msg = user_message.strip()
 
     # =========================================================================
-    # 0. FAST-PATH: ลูกค้าพิมพ์ "ยืนยัน" -> ตอบกลับทันทีใน < 0.1 วินาที
+    # 0. FAST-PATH: customer confirmed -> commit to sheet now (await in _commit_booking)
     # =========================================================================
     if config.get("enable_booking") and config.get("apps_script_url"):
-        if clean_msg in ["ยืนยัน", "ยืนยันครับ", "ยืนยันค่ะ", "ยืนยันการจอง"] and session_key in PENDING_BOOKINGS:
-            b = PENDING_BOOKINGS.pop(session_key)
-            asyncio.create_task(
-                asyncio.to_thread(
-                    save_booking_to_sheets,
-                    apps_script_url=config["apps_script_url"],
-                    customer_name=b.get("customer_name", "-"),
-                    phone=b.get("phone", "-"),
-                    service_name=b.get("service_name", "-"),
-                    booking_date=b.get("booking_date", "-"),
-                    booking_time=b.get("booking_time", "-"),
-                    note=b.get("note", "-"),
-                    user_id=user_id,
-                    shop_id=shop_id,
-                    shop_name=shop_name,
-                )
-            )
-            booking_alert_to_admin = (
-                f"📅 มีรายการจองคิวใหม่ [{shop_name}]\n"
-                f"ชื่อลูกค้า: {b.get('customer_name')}\n"
-                f"เบอร์โทร: {b.get('phone')}\n"
-                f"บริการ: {b.get('service_name')}\n"
-                f"วัน-เวลา: {b.get('booking_date')} เวลา {b.get('booking_time')}\n"
-                f"หมายเหตุ: {b.get('note', '-')}"
-            )
-            reply_text = (
-                f"✅ บันทึกการจองคิวเรียบร้อยแล้วค่ะ!\n\n"
-                f"• ชื่อผู้จอง: {b.get('customer_name')}\n"
-                f"• เบอร์โทร: {b.get('phone')}\n"
-                f"• บริการ: {b.get('service_name')}\n"
-                f"• วันที่: {b.get('booking_date')}\n"
-                f"• เวลา: {b.get('booking_time')}\n\n"
-                f"ขอบคุณที่ใช้บริการ '{shop_name}' ค่ะ 🙏"
-            )
-            print(f"[{shop_id}] Fast-path booking done in {time.time() - t0:.2f}s")
+        if _looks_like_confirm(clean_msg) and session_key in PENDING_BOOKINGS:
+            reply_text, booking_alert_to_admin = await _commit_booking(config, session_key, user_id)
+            print(f"[{shop_id}] Fast-path booking handled in {time.time() - t0:.2f}s")
             return reply_text, booking_alert_to_admin, None
 
     # 1. ดึงข้อมูลความรู้ของร้านจาก RAM Cache
@@ -219,13 +272,18 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
     else:
         booking_rule = "- ร้านนี้ยังไม่เปิดระบบจองคิวอัตโนมัติ หากลูกค้าต้องการจองคิวให้แจ้งแอดมินติดต่อกลับ และใส่แท็ก [HANDOVER:ลูกค้าต้องการจองคิว] ไว้บรรทัดสุดท้าย"
 
+    pending_note = ""
+    pending_booking = PENDING_BOOKINGS.get(session_key)
+    if config.get("enable_booking") and pending_booking:
+        pending_note = "\n" + (_MSG_PENDING_NOTE % {"data": json.dumps(pending_booking, ensure_ascii=False)})
+
     system_instruction = f"""คุณคือผู้ช่วยแอดมินอัจฉริยะของ '{shop_name}'
 เวลาปัจจุบันคือ: {_get_thai_now_text()}
 
 กฎการทำงาน:
 1. ตอบคำถามลูกค้าด้วยภาษาไทยที่สุภาพ เป็นกันเอง กระชับ และเข้าใจง่าย (ห้ามใช้ตัวหนา ** ในข้อความตอบกลับ)
 2. อ้างอิงข้อมูลจากฐานความรู้ของร้านด้านล่างนี้เป็นหลัก ห้ามแต่งราคาหรือโปรโมชันขึ้นมาเอง หากไม่มีข้อมูลหรือลูกค้าต้องการคุยกับแอดมินโดยตรง ให้แจ้งลูกค้าอย่างสุภาพและใส่แท็ก [HANDOVER:ระบุสาเหตุสั้นๆ] ไว้บรรทัดสุดท้าย (ห้ามใส่ [HANDOVER] ซ้อนในข้อความที่มี [BOOKING_DRAFT] หรือ [CANCEL_BOOKING])
-3. {booking_rule}
+3. {booking_rule}{pending_note}
 
 === ข้อมูลร้านค้าและบริการ ===
 {combined_knowledge}
@@ -276,6 +334,12 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
         PENDING_BOOKINGS.pop(session_key, None)
         raw_text = re.sub(r"\[CANCEL_BOOKING\]", "", raw_text, flags=re.IGNORECASE).strip()
 
+    confirm_requested = False
+    if "[BOOKING_CONFIRM]" in raw_text:
+        confirm_requested = True
+        has_booking_action = True
+        raw_text = re.sub(r"\[BOOKING_CONFIRM\]", "", raw_text, flags=re.IGNORECASE).strip()
+
     draft_match = re.search(r"\[BOOKING_DRAFT:(\{.*?\})\]", raw_text, re.DOTALL)
     if draft_match:
         has_booking_action = True
@@ -298,6 +362,11 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
 
     # ลบดอกจัน Markdown (**) ออกทุกกรณีเพื่อให้ข้อความบน LINE สะอาด
     raw_text = raw_text.replace("**", "").strip()
+
+    if confirm_requested:
+        commit_reply, commit_alert = await _commit_booking(config, session_key, user_id)
+        print(f"[{shop_id}] AI-path booking commit in {time.time() - t0:.2f}s")
+        return commit_reply, commit_alert, None
 
     reply_text = raw_text if raw_text else "ขออภัยค่ะ ระบบไม่สามารถประมวลผลคำตอบได้ในขณะนี้"
     return reply_text, booking_alert_to_admin, handover_alert_to_admin
