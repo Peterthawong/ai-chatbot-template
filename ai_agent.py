@@ -8,6 +8,7 @@ import logging
 from datetime import datetime, timezone, timedelta
 from google import genai
 from google.genai import types
+import db
 from sheets_service import get_shop_knowledge, save_booking_to_sheets
 
 logger = logging.getLogger(__name__)
@@ -188,6 +189,8 @@ _MSG_OK_CUSTOMER = "✅ บันทึกการจองคิวเรี�
 _MSG_OK_ADMIN = '📅 มีรายการจองคิวใหม่ [%(shop)s]\n%(summary)s'
 _MSG_FAIL_ADMIN = '⚠️ บันทึกคิวลง Google Sheets ไม่สำเร็จ [%(shop)s]\n%(summary)s\nกรุณาบันทึกคิวด้วยตนเอง และตรวจสอบ Apps Script / สิทธิ์ชีตด้วยครับ'
 _MSG_FAIL_CUSTOMER = "ขออภัยค่ะ ระบบบันทึกคิวไม่สำเร็จชั่วคราว 🙏\nการจองของท่านยังไม่ถูกบันทึก และเจ้าหน้าที่ได้รับแจ้งแล้ว\nเจ้าหน้าที่จะรีบติดต่อกลับเพื่อยืนยันคิวนะคะ"
+_MSG_DUPLICATE_CUSTOMER = "\u0e04\u0e34\u0e27\u0e19\u0e35\u0e49\u0e16\u0e39\u0e01\u0e1a\u0e31\u0e19\u0e17\u0e36\u0e01\u0e44\u0e27\u0e49\u0e41\u0e25\u0e49\u0e27\u0e04\u0e48\u0e30 \U0001f64f\n\u0e23\u0e30\u0e1a\u0e1a\u0e44\u0e14\u0e49\u0e23\u0e31\u0e1a\u0e01\u0e32\u0e23\u0e08\u0e2d\u0e07\u0e19\u0e35\u0e49\u0e01\u0e48\u0e2d\u0e19\u0e2b\u0e19\u0e49\u0e32\u0e19\u0e35\u0e49\u0e41\u0e25\u0e49\u0e27 \u0e40\u0e08\u0e49\u0e32\u0e2b\u0e19\u0e49\u0e32\u0e17\u0e35\u0e48\u0e08\u0e30\u0e15\u0e34\u0e14\u0e15\u0e48\u0e2d\u0e01\u0e25\u0e31\u0e1a\u0e40\u0e1e\u0e37\u0e48\u0e2d\u0e22\u0e37\u0e19\u0e22\u0e31\u0e19\u0e2d\u0e35\u0e01\u0e04\u0e23\u0e31\u0e49\u0e07\u0e19\u0e30\u0e04\u0e30"
+_MSG_PENDING_ADMIN = "\u26a0\ufe0f \u0e1a\u0e31\u0e19\u0e17\u0e36\u0e01\u0e04\u0e34\u0e27\u0e43\u0e19\u0e23\u0e30\u0e1a\u0e1a\u0e41\u0e25\u0e49\u0e27 \u0e41\u0e15\u0e48\u0e2a\u0e48\u0e07\u0e40\u0e02\u0e49\u0e32 Google Sheets \u0e44\u0e21\u0e48\u0e2a\u0e33\u0e40\u0e23\u0e47\u0e08 [%(shop)s]\n%(summary)s\n\u0e2a\u0e32\u0e40\u0e2b\u0e15\u0e38: %(error)s\n\u0e23\u0e30\u0e1a\u0e1a\u0e08\u0e30\u0e25\u0e2d\u0e07\u0e2a\u0e48\u0e07\u0e43\u0e2b\u0e21\u0e48\u0e2d\u0e31\u0e15\u0e42\u0e19\u0e21\u0e31\u0e15\u0e34 \u0e01\u0e23\u0e38\u0e13\u0e32\u0e15\u0e23\u0e27\u0e08\u0e2a\u0e2d\u0e1a\u0e0a\u0e35\u0e15\u0e14\u0e49\u0e27\u0e22\u0e04\u0e23\u0e31\u0e1a"
 _MSG_NO_DRAFT = 'ไม่พบข้อมูลการจองที่รอยืนยันค่ะ รบวนแจ้งชื่อ เบอร์โทร บริการ และวัน-เวลาที่ต้องการอีกครั้งนะคะ'
 _MSG_SUMMARY = 'ชื่อลูกค้า: %(name)s\nเบอร์โทร: %(phone)s\nบริการ: %(service)s\nวัน-เวลา: %(date)s เวลา %(time)s\nหมายเหตุ: %(note)s'
 _MSG_PENDING_NOTE = '- มีรายการจองที่รอยืนยันอยู่แล้ว ข้อมูลคือ: %(data)s\n- หากลูกค้ายืนยัน (เช่น "ยืนยัน", "โอเค", "ตกลง", "ใช่", "ได้เลย") ให้ตอบสั้น ๆ ว่ากำลังบันทึกคิวให้ และแนบแท็ก [BOOKING_CONFIRM] ไว้บรรทัดสุดท้าย\n- หากลูกค้าขอแก้ไขหรือเปลี่ยนข้อมูล ให้ถามเฉพาะช่องที่ต้องแก้ แล้วแนบแท็ก [BOOKING_DRAFT:...] ใหม่ทั้งก้อน\n- ห้ามถามชื่อ-เบอร์ซ้ำ หากมีข้อมูลอยู่ในรายการที่รอยืนยันแล้ว'
@@ -265,7 +268,22 @@ async def _commit_booking(config: dict, session_key: tuple, user_id: str):
         logger.warning(f"[{shop_id}] Booking time not normalised: {raw_time!r}")
 
     summary = _booking_summary(booking)
+
+    uid = ""
+    db_state = "unknown"
+    try:
+        uid, db_state = await asyncio.to_thread(db.claim_booking, shop_id, user_id, booking)
+        logger.info(f"[{shop_id}] DB claim uid={uid[:8]} state={db_state}")
+    except Exception as e:
+        logger.error(f"[{shop_id}] DB claim failed, falling back to sheet-only: {e!r}")
+
+    if db_state == "duplicate_synced":
+        PENDING_BOOKINGS.pop(session_key, None)
+        logger.info(f"[{shop_id}] Duplicate booking ignored uid={uid[:8]}")
+        return _MSG_DUPLICATE_CUSTOMER, None
+
     ok = False
+    error_text = ""
     try:
         ok = await asyncio.wait_for(
             asyncio.to_thread(
@@ -284,17 +302,41 @@ async def _commit_booking(config: dict, session_key: tuple, user_id: str):
             timeout=BOOKING_SAVE_TIMEOUT,
         )
     except Exception as e:
-        logger.error(f"[{shop_id}] Booking save failed or timed out: {e!r}")
+        error_text = str(e).strip() or type(e).__name__
+        logger.error(f"[{shop_id}] Sheet sync failed or timed out: {e!r}")
         ok = False
 
-    if not ok:
-        logger.error(f"[{shop_id}] Booking NOT saved - keeping draft for retry")
+    PENDING_BOOKINGS.pop(session_key, None)
+
+    if ok:
+        if uid:
+            try:
+                await asyncio.to_thread(db.mark_synced, uid)
+            except Exception as e:
+                logger.error(f"[{shop_id}] mark_synced failed uid={uid[:8]}: {e!r}")
+        return (
+            _MSG_OK_CUSTOMER % {"shop": shop_name, "summary": summary},
+            _MSG_OK_ADMIN % {"shop": shop_name, "summary": summary},
+        )
+
+    error_text = error_text or "Apps Script returned failure"
+
+    if not uid:
+        logger.error(f"[{shop_id}] Booking lost: no DB row and sheet failed")
         return _MSG_FAIL_CUSTOMER, (_MSG_FAIL_ADMIN % {"shop": shop_name, "summary": summary})
 
-    PENDING_BOOKINGS.pop(session_key, None)
+    try:
+        await asyncio.to_thread(db.mark_failed, uid, error_text)
+    except Exception as e:
+        logger.error(f"[{shop_id}] mark_failed failed uid={uid[:8]}: {e!r}")
+
+    logger.warning(f"[{shop_id}] Booking kept in DB as pending_sync uid={uid[:8]}")
     return (
         _MSG_OK_CUSTOMER % {"shop": shop_name, "summary": summary},
-        _MSG_OK_ADMIN % {"shop": shop_name, "summary": summary},
+        (
+            _MSG_PENDING_ADMIN % {"shop": shop_name, "summary": summary, "error": error_text[:120]},
+            error_text[:200],
+        ),
     )
 
 

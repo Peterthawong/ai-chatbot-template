@@ -4,6 +4,46 @@ from datetime import datetime, timedelta
 from unittest.mock import patch
 
 import ai_agent as A
+import tempfile
+
+import db
+
+
+class FakeDB:
+    """In-memory stand-in for db module used by ai_agent."""
+
+    def __init__(self):
+        self.rows = {}
+        self.claims = []
+        self.synced = []
+        self.failed = []
+        self.raise_on_claim = None
+
+    def claim_booking(self, shop_id, user_id, booking):
+        if self.raise_on_claim:
+            raise self.raise_on_claim
+        uid = db.make_booking_uid(shop_id, user_id, booking)
+        self.claims.append((uid, shop_id, user_id))
+        prev = self.rows.get(uid)
+        if prev is None:
+            self.rows[uid] = "pending_sync"
+            return uid, "new"
+        if prev == "synced":
+            return uid, "duplicate_synced"
+        return uid, "retry"
+
+    def mark_synced(self, uid):
+        self.rows[uid] = "synced"
+        self.synced.append(uid)
+
+    def mark_failed(self, uid, error):
+        self.rows[uid] = "pending_sync"
+        self.failed.append((uid, error))
+
+
+FAKE = FakeDB()
+
+
 
 CONFIG = {
     "shop_id": "testshop",
@@ -28,14 +68,29 @@ KEY = ("testshop", "U123")
 RESULTS = []
 
 
+def safe(value, limit=60):
+    text = repr(value)
+    if len(text) > limit:
+        text = text[:limit] + "..."
+    return text.encode("ascii", "backslashreplace").decode("ascii")
+
+
 def check(name, cond, extra=""):
     cond = bool(cond)
     RESULTS.append(cond)
-    print(("PASS  " if cond else "FAIL  ") + name + ("" if cond else "   <- " + repr(extra)))
+    label = ("PASS  " if cond else "FAIL  ") + name
+    if not cond:
+        label += "   <- " + safe(extra)
+    print(label)
 
 
 def reset():
     A.PENDING_BOOKINGS.clear()
+    FAKE.rows.clear()
+    FAKE.claims.clear()
+    FAKE.synced.clear()
+    FAKE.failed.clear()
+    FAKE.raise_on_claim = None
 
 
 def draft_with(**overrides):
@@ -52,12 +107,17 @@ def expected_ok_alert(b):
     return A._MSG_OK_ADMIN % {"shop": "TestShop", "summary": A._booking_summary(b)}
 
 
-def expected_fail_alert(b):
-    return A._MSG_FAIL_ADMIN % {"shop": "TestShop", "summary": A._booking_summary(b)}
+def expected_pending_alert(b, error):
+    return (
+        A._MSG_PENDING_ADMIN % {"shop": "TestShop", "summary": A._booking_summary(b), "error": error[:120]},
+        error[:200],
+    )
 
 
-def run(config=CONFIG, key=KEY, user="U123"):
-    return asyncio.run(A._commit_booking(config, key, user))
+def run(config=CONFIG, key=KEY, user="U123", fake=None):
+    fake = fake or FAKE
+    with patch.object(A, "db", fake):
+        return asyncio.run(A._commit_booking(config, key, user))
 
 
 def test_success():
@@ -73,6 +133,8 @@ def test_success():
     check("success: draft removed", KEY not in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS))
     check("success: ok reply", reply == expected_ok_reply(DRAFT), reply[:30])
     check("success: ok admin alert", alert == expected_ok_alert(DRAFT), (alert or "")[:30])
+    check("success: db marked synced", len(FAKE.synced) == 1, FAKE.synced)
+    check("success: db not marked failed", len(FAKE.failed) == 0, FAKE.failed)
 
 
 def test_failure():
@@ -80,9 +142,15 @@ def test_failure():
     A.PENDING_BOOKINGS[KEY] = dict(DRAFT)
     with patch.object(A, "save_booking_to_sheets", return_value=False):
         reply, alert = run()
-    check("failure: draft kept", KEY in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS))
-    check("failure: fail reply", reply == A._MSG_FAIL_CUSTOMER, reply[:30])
-    check("failure: admin warned", alert == expected_fail_alert(DRAFT), (alert or "")[:30])
+    check("failure: draft cleared", KEY not in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS))
+    check("failure: customer told ok (db saved)", reply == expected_ok_reply(DRAFT), reply[:30])
+    check("failure: db marked failed", len(FAKE.failed) == 1, FAKE.failed)
+    check("failure: db not synced", len(FAKE.synced) == 0, FAKE.synced)
+    check(
+        "failure: admin warned pending",
+        alert == expected_pending_alert(DRAFT, "Apps Script returned failure"),
+        (alert or "")[:40],
+    )
 
 
 def test_timeout():
@@ -100,8 +168,9 @@ def test_timeout():
             reply, alert = run()
     finally:
         A.BOOKING_SAVE_TIMEOUT = old
-    check("timeout: draft kept", KEY in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS))
-    check("timeout: fail reply", reply == A._MSG_FAIL_CUSTOMER, reply[:30])
+    check("timeout: draft cleared", KEY not in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS))
+    check("timeout: customer told ok (db saved)", reply == expected_ok_reply(DRAFT), reply[:30])
+    check("timeout: db marked failed", len(FAKE.failed) == 1, FAKE.failed)
     check("timeout: admin warned", alert is not None)
 
 
@@ -114,8 +183,9 @@ def test_exception():
 
     with patch.object(A, "save_booking_to_sheets", side_effect=boom):
         reply, alert = run()
-    check("exception: draft kept", KEY in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS))
-    check("exception: fail reply", reply == A._MSG_FAIL_CUSTOMER, reply[:30])
+    check("exception: draft cleared", KEY not in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS))
+    check("exception: customer told ok (db saved)", reply == expected_ok_reply(DRAFT), reply[:30])
+    check("exception: db marked failed", len(FAKE.failed) == 1, FAKE.failed)
     check("exception: admin warned", alert is not None)
 
 
@@ -207,6 +277,44 @@ def test_parser():
     check("parser: time junk", t("soon") is None, t("soon"))
 
 
+
+def test_duplicate_booking():
+    reset()
+    A.PENDING_BOOKINGS[KEY] = dict(DRAFT)
+    with patch.object(A, "save_booking_to_sheets", return_value=True):
+        run()
+    A.PENDING_BOOKINGS[KEY] = dict(DRAFT)
+    with patch.object(A, "save_booking_to_sheets", return_value=True) as m:
+        reply, alert = run()
+    check("duplicate: sheet not called again", m.call_count == 0, m.call_count)
+    check("duplicate: duplicate reply", reply == A._MSG_DUPLICATE_CUSTOMER, reply[:30])
+    check("duplicate: no admin alert", alert is None, alert)
+    check("duplicate: draft cleared", KEY not in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS))
+
+
+def test_db_unavailable_fallback():
+    reset()
+    A.PENDING_BOOKINGS[KEY] = dict(DRAFT)
+    FAKE.raise_on_claim = RuntimeError("db is down")
+    with patch.object(A, "save_booking_to_sheets", return_value=False):
+        reply, alert = run()
+    check("db down + sheet fail: fail reply", reply == A._MSG_FAIL_CUSTOMER, reply[:30])
+    check("db down + sheet fail: fail alert", alert is not None, alert)
+
+
+def test_db_retry_after_failure():
+    reset()
+    A.PENDING_BOOKINGS[KEY] = dict(DRAFT)
+    with patch.object(A, "save_booking_to_sheets", return_value=False):
+        run()
+    A.PENDING_BOOKINGS[KEY] = dict(DRAFT)
+    with patch.object(A, "save_booking_to_sheets", return_value=True) as m:
+        reply, alert = run()
+    check("retry: sheet called", m.call_count == 1, m.call_count)
+    check("retry: state is retry", FAKE.claims[-1][0] in FAKE.rows, FAKE.claims)
+    check("retry: synced after retry", len(FAKE.synced) == 1, FAKE.synced)
+    check("retry: pending cleared", len(FAKE.failed) == 1, FAKE.failed)
+
 test_success()
 test_failure()
 test_timeout()
@@ -242,6 +350,9 @@ def test_thai_date_text():
 
 
 test_parser()
+test_duplicate_booking()
+test_db_unavailable_fallback()
+test_db_retry_after_failure()
 test_bad_date_message_content()
 test_thai_date_text()
 

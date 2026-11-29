@@ -16,7 +16,9 @@ from linebot.v3.messaging import (
     TextMessage
 )
 from linebot.v3.webhooks import MessageEvent, TextMessageContent
-from ai_agent import SYSTEM_ERROR_REPLY
+import db
+from ai_agent import SYSTEM_ERROR_REPLY, BOOKING_SAVE_TIMEOUT
+from sheets_service import save_booking_to_sheets
 from config import discover_shop_ids, get_shop_config, inspect_shop_env
 from logging_config import setup_logging
 from ai_agent import ask_shop_ai, clear_knowledge_cache
@@ -27,6 +29,8 @@ logger = logging.getLogger(__name__)
 app = FastAPI(title="Multi-Tenant AI Chatbot Engine")
 
 PUSH_COUNTER = {}
+PENDING_ALERT_TS = {}
+PENDING_ALERT_INTERVAL = int(os.getenv("PENDING_ALERT_INTERVAL", "3600"))
 
 @app.get("/")
 async def health_check():
@@ -103,9 +107,113 @@ async def unhandled_error_handler(request: Request, exc: Exception):
     )
 
 
+async def _maybe_alert_pending(config, error_text: str) -> None:
+    """Warn admins that bookings are stuck in DB, at most once per interval per shop."""
+    shop_id = config["shop_id"]
+    now = time.time()
+    last = PENDING_ALERT_TS.get(shop_id, 0)
+    if now - last < PENDING_ALERT_INTERVAL:
+        logger.info("[%s] pending alert suppressed (interval)", shop_id)
+        return
+
+    try:
+        import db
+
+        count = db.pending_count(shop_id)
+    except Exception as exc:
+        logger.error("[%s] cannot read pending count: %r", shop_id, exc)
+        return
+
+    if count <= 0:
+        return
+    if not config.get("admin_ids") or not config.get("line_token"):
+        return
+
+    text = (
+        "\u26a0\ufe0f \u0e21\u0e35\u0e04\u0e34\u0e27\u0e04\u0e49\u0e32\u0e07\u0e2a\u0e48\u0e07\u0e40\u0e02\u0e49\u0e32 Google Sheets \u0e44\u0e21\u0e48\u0e2a\u0e33\u0e40\u0e23\u0e47\u0e08 %d \u0e23\u0e32\u0e22\u0e01\u0e32\u0e23 [%s]\n"
+        "\u0e25\u0e48\u0e32\u0e2a\u0e38\u0e14: %s\n"
+        "\u0e04\u0e34\u0e27\u0e22\u0e31\u0e07\u0e1b\u0e25\u0e2d\u0e14\u0e20\u0e31\u0e22 \u0e40\u0e1b\u0e34\u0e14 /health/%s \u0e40\u0e1e\u0e37\u0e48\u0e2d\u0e14\u0e39\u0e23\u0e32\u0e22\u0e25\u0e30\u0e40\u0e2d\u0e35\u0e22\u0e14"
+    ) % (count, config.get("shop_name", "-"), (error_text or "-")[:100], shop_id)
+
+    try:
+        line_config = Configuration(access_token=config["line_token"])
+        async with AsyncApiClient(line_config) as api_client:
+            api = AsyncMessagingApi(api_client)
+            for admin_id in config["admin_ids"]:
+                await api.push_message(PushMessageRequest(to=admin_id, messages=[TextMessage(text=text)]))
+                PUSH_COUNTER[shop_id] = PUSH_COUNTER.get(shop_id, 0) + 1
+        PENDING_ALERT_TS[shop_id] = now
+        logger.warning("[%s] pending alert sent: %d bookings", shop_id, count)
+    except Exception as exc:
+        logger.error("[%s] pending alert failed: %r", shop_id, exc)
+
+
+@app.post("/admin/{shop_id}/resync")
+async def resync_pending(shop_id: str, limit: int = 20):
+    try:
+        shop_config = get_shop_config(shop_id)
+    except HTTPException as exc:
+        raise exc
+
+    try:
+        rows = db.list_pending(shop_id.lower(), limit=limit)
+    except Exception as exc:
+        logger.error("[%s] resync: cannot read pending %r", shop_id, exc)
+        return JSONResponse(status_code=500, content={"error": "db unavailable"})
+
+    synced = 0
+    failed = 0
+    details = []
+    for row in rows:
+        uid = row["booking_uid"]
+        try:
+            ok = await asyncio.wait_for(
+                asyncio.to_thread(
+                    save_booking_to_sheets,
+                    apps_script_url=shop_config.get("apps_script_url", ""),
+                    customer_name=row["customer_name"],
+                    phone=row["phone"],
+                    service_name=row["service_name"],
+                    booking_date=row["booking_date"],
+                    booking_time=row["booking_time"],
+                    note=row["note"],
+                    user_id=row["user_id"],
+                    shop_id=row["shop_id"],
+                    shop_name=shop_config.get("shop_name", ""),
+                ),
+                timeout=BOOKING_SAVE_TIMEOUT,
+            )
+        except Exception as exc:
+            ok = False
+            details.append({"uid": uid[:8], "error": type(exc).__name__})
+
+        if ok:
+            await asyncio.to_thread(db.mark_synced, uid)
+            synced += 1
+        else:
+            await asyncio.to_thread(db.mark_failed, uid, "resync failed")
+            failed += 1
+            if len(details) < 5:
+                details.append({"uid": uid[:8], "error": "save returned false"})
+
+    logger.info("[%s] resync done: %d synced, %d failed", shop_id, synced, failed)
+    return {
+        "shop_id": shop_id.lower(),
+        "attempted": len(rows),
+        "synced": synced,
+        "failed": failed,
+        "remaining": db.pending_count(shop_id.lower()),
+        "details": details,
+    }
+
+
 @app.get("/health/{shop_id}")
 async def shop_health(shop_id: str, ping: bool = False):
     info = inspect_shop_env(shop_id)
+    try:
+        pending_sync = db.pending_count(shop_id)
+    except Exception:
+        pending_sync = -1
     result = {
         "shop_id": shop_id.lower(),
         "env_prefix": info["prefix"],
@@ -114,6 +222,7 @@ async def shop_health(shop_id: str, ping: bool = False):
         "env_sources": info.get("sources", {}),
         "warnings": list(info["warnings"]),
         "push_sent": PUSH_COUNTER.get(shop_id.lower(), 0),
+        "pending_sync": pending_sync,
         "configured": False,
     }
 
@@ -245,14 +354,10 @@ async def line_webhook(shop_id: str, request: Request):
 
             # แจ้งเตือนแอดมินเมื่อมีการจองคิวใหม่
             if booking_alert and config["admin_ids"]:
-                alert_msg = booking_alert if isinstance(booking_alert, str) else (
-                    f"📅 [{config['shop_name']}] มีรายการนัดหมายใหม่!\n"
-                    f"• ชื่อลูกค้า: {booking_alert.get('name', '-')}\n"
-                    f"• เบอร์โทร: {booking_alert.get('phone', '-')}\n"
-                    f"• วัน-เวลาที่ขอ: {booking_alert.get('time', '-')}\n"
-                    f"• หมายเหตุ: {booking_alert.get('note', '-')}\n"
-                    f"กรุณาตรวจสอบใน Google Sheets เพื่อยืนยันคิวครับ"
-                )
+                if isinstance(booking_alert, tuple):
+                    alert_msg, pending_error = booking_alert
+                else:
+                    alert_msg, pending_error = booking_alert, None
                 for admin_id in config["admin_ids"]:
                     try:
                         await line_bot_api.push_message(
@@ -261,6 +366,8 @@ async def line_webhook(shop_id: str, request: Request):
                         PUSH_COUNTER[config["shop_id"]] = PUSH_COUNTER.get(config["shop_id"], 0) + 1
                     except Exception as e:
                         logger.warning(f"Push booking alert failed: {e}")
+                if pending_error:
+                    await _maybe_alert_pending(config, pending_error)
 
             # แจ้งเตือนแอดมินเมื่อบอทส่งต่อเคส
             if handover_alert and config["admin_ids"]:
