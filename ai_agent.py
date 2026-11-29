@@ -643,7 +643,7 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
         has_booking_action = True
         raw_text = re.sub(r"\[BOOKING_CONFIRM\]", "", raw_text, flags=re.IGNORECASE).strip()
 
-    draft_match = re.search(r"\[BOOKING_DRAFT:(\{.*?\})\]", raw_text, re.DOTALL)
+    draft_match = re.search(r"\[BOOKING_DRAFT:\s*(\{.*?\})\s*\]", raw_text, re.DOTALL)
     if draft_match:
         has_booking_action = True
         try:
@@ -670,7 +670,7 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
         and re.search(r"0\d[\s\-]?\d{3}[\s\-]?\d{3,4}", raw_text)
     ):
         logger.warning(
-            f"[{shop_id}] AI reply looks like a booking summary but no tag was attached"
+            f"[{shop_id}] AI reply looks like a booking summary but no tag was attached. RAW TAIL={raw_text[-320:]!r}"
         )
 
     raw_text = raw_text.replace("**", "").strip()
