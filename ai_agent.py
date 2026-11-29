@@ -217,6 +217,14 @@ def _looks_like_confirm(text: str) -> bool:
     return any(w in t for w in _CONFIRM_WORDS)
 
 
+def _explicit_confirm_without_draft(text: str, session_key: tuple) -> bool:
+    """True when the customer explicitly says confirm but no draft exists."""
+    normalized = _normalize_thai(text)
+    if "\u0e22\u0e37\u0e19\u0e22\u0e31\u0e19" not in normalized:
+        return False
+    return session_key not in PENDING_BOOKINGS
+
+
 def _booking_summary(b: dict) -> str:
     return _MSG_SUMMARY % {
         "name": b.get("customer_name", "-"),
@@ -512,6 +520,10 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
             return reply_text, booking_alert_to_admin, None
 
     # 1. ดึงข้อมูลความรู้ของร้านจาก RAM Cache
+    if config.get("enable_booking") and _explicit_confirm_without_draft(clean_msg, session_key):
+        logger.warning(f"[{shop_id}] confirm without draft - asking customer to restate details")
+        return _MSG_NO_DRAFT, None, None
+
     knowledge_parts = []
     if config.get("static_knowledge"):
         knowledge_parts.append(config["static_knowledge"])
@@ -652,6 +664,15 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
     raw_text = re.sub(r"\[HANDOVER:.*?\]", "", raw_text, flags=re.DOTALL).strip()
 
     # ลบดอกจัน Markdown (**) ออกทุกกรณีเพื่อให้ข้อความบน LINE สะอาด
+    if (
+        config.get("enable_booking")
+        and not has_booking_action
+        and re.search(r"0\d[\s\-]?\d{3}[\s\-]?\d{3,4}", raw_text)
+    ):
+        logger.warning(
+            f"[{shop_id}] AI reply looks like a booking summary but no tag was attached"
+        )
+
     raw_text = raw_text.replace("**", "").strip()
 
     if confirm_requested:
