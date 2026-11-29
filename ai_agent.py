@@ -80,13 +80,14 @@ def _env_bool(name: str, default: bool = False) -> bool:
 BOOKING_DATE_GUARD = _env_bool("BOOKING_DATE_GUARD", True)
 BOOKING_MAX_DAYS_AHEAD = int(os.getenv("BOOKING_MAX_DAYS_AHEAD", "365"))
 
-_MSG_BAD_DATE_CUSTOMER = "ขออภัยค่ะ ระบบตรวจพบว่าวันที่ที่แจ้งไว้ไม่ถูกต้อง หรือเป็นวันที่ผ่านมาแล้ว 🙏\nรบกวนแจ้งวันที่ต้องการจองอีกครั้ง (เช่น 20 มกราคม 2570 หรือ 20/01/2570) แล้วพิมพ์ \"ยืนยัน\" อีกครั้งนะคะ"
+_MSG_BAD_DATE_CUSTOMER = "ขออภัยค่ะ ระบบอ่านวันที่ที่แจ้งได้เป็น \"%(date)s\" ซึ่งไม่ถูกต้องหรือเป็นวันที่ผ่านมาแล้ว 🙏\nวันนี้คือ %(today)s กรุณาแจ้งวันที่ต้องการจองใหม่ แล้วพิมพ์ \"ยืนยัน\" อีกครั้งนะคะ"
 _MSG_BAD_DATE_ADMIN = "⚠️ ไม่ได้บันทึกคิว เพราะวันที่ไม่ผ่านการตรวจสอบ [%(shop)s]\n%(summary)s\nวันที่ที่ได้รับ: %(date)s\nกรุณาติดต่อลูกค้าเพื่อยืนยันวันนัดด้วยครับ"
 
 _DATE_RULE = (
     "- วันที่ในแท็ก booking_date ต้องเป็นรูปแบบ YYYY-MM-DD และเป็นปี ค.ศ. เท่านั้น (ถ้าลูกค้าพิมพ์ปี พ.ศ. หรือชื่อเดือน ให้แปลงเป็น ค.ศ. ก่อน)\n"
     "- ตัวอย่างการแปลง: 5 ธันวาคม 2569 -> 2026-12-05 , 5 ธ.ค. 69 -> 2026-12-05 , 12/05/2569 -> 2026-05-12\n"
     "- ก่อนแนบแท็ก ให้ตรวจสอบว่า วันที่ในแท็กเป็นวันเดียวกับที่ทวนให้ลูกค้าเห็นในข้อความเดียวกัน และต้องไม่เป็นวันที่ผ่านมาแล้ว ถ้าผ่านมาแล้วให้ถามวันใหม่\n"
+    "- หากลูกค้าพิมพ์วันแบบสัมพัทธ์ (เช่น พรุ่งนี้ มะรืนนี้ เสาร์หน้า อาทิตย์นี้) ให้คำนวณเป็นวันที่จริงจากเวลาปัจจุบันก่อน แล้วจึงใส่ในแท็ก\n"
 )
 
 _THAI_DIGIT_TABLE = str.maketrans("๐๑๒๓๔๕๖๗๘๙", "0123456789")
@@ -100,6 +101,12 @@ _THAI_MONTH_LOOKUP.update({
     "มกรา": 1, "กุมภา": 2, "มีนา": 3, "เมษา": 4, "พฤษภา": 5, "มิถุนา": 6,
     "กรกฎา": 7, "สิงหา": 8, "กันยา": 9, "ตุลา": 10, "พฤศจิกา": 11, "ธันวา": 12,
 })
+
+
+def _thai_date_text(value) -> str:
+    if not value:
+        return "-"
+    return "%d %s %d" % (value.day, THAI_MONTHS[value.month], value.year + 543)
 
 
 def _fix_year(year: int) -> int:
@@ -238,7 +245,9 @@ async def _commit_booking(config: dict, session_key: tuple, user_id: str):
         if reason:
             print(f"[{shop_id}] Booking blocked: {reason}")
             PENDING_BOOKINGS[session_key]["booking_date"] = ""
-            return _MSG_BAD_DATE_CUSTOMER, (
+            shown_date = _thai_date_text(parsed_date) if parsed_date else (raw_date or "-")
+            print(f"[{shop_id}] Bad-date reply shows {shown_date!r} vs today {_thai_date_text(today)!r}")
+            return _MSG_BAD_DATE_CUSTOMER % {"date": shown_date, "today": _thai_date_text(today)}, (
                 _MSG_BAD_DATE_ADMIN
                 % {"shop": shop_name, "summary": _booking_summary(booking), "date": raw_date or "-"}
             )

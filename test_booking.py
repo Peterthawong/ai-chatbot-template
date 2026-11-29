@@ -135,7 +135,7 @@ def test_past_date_blocked():
     with patch.object(A, "save_booking_to_sheets", return_value=True) as m:
         reply, alert = run()
     check("past date: save not called", m.call_count == 0, m.call_count)
-    check("past date: bad-date reply", reply == A._MSG_BAD_DATE_CUSTOMER, reply[:30])
+    check("past date: bad-date reply", reply == expected_bad_date(PAST.isoformat(), PAST), reply[:40])
     check("past date: admin warned", alert is not None)
     check("past date: draft kept", KEY in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS))
     check("past date: draft date cleared", A.PENDING_BOOKINGS[KEY].get("booking_date") == "", A.PENDING_BOOKINGS[KEY].get("booking_date"))
@@ -147,7 +147,7 @@ def test_unparseable_blocked():
     with patch.object(A, "save_booking_to_sheets", return_value=True) as m:
         reply, alert = run()
     check("junk date: save not called", m.call_count == 0, m.call_count)
-    check("junk date: bad-date reply", reply == A._MSG_BAD_DATE_CUSTOMER, reply[:30])
+    check("junk date: bad-date reply", reply == expected_bad_date("soon", None), reply[:40])
 
 
 def test_far_future_blocked():
@@ -157,7 +157,7 @@ def test_far_future_blocked():
     with patch.object(A, "save_booking_to_sheets", return_value=True) as m:
         reply, alert = run()
     check("far date: save not called", m.call_count == 0, m.call_count)
-    check("far date: bad-date reply", reply == A._MSG_BAD_DATE_CUSTOMER, reply[:30])
+    check("far date: bad-date reply", reply == expected_bad_date(far.isoformat(), far), reply[:40])
 
 
 def test_thai_date_normalised():
@@ -188,6 +188,11 @@ def test_guard_disabled():
     check("guard off: old date passed through", kw.get("booking_date") == "2023-12-05", kw.get("booking_date"))
 
 
+def expected_bad_date(raw_shown, parsed):
+    shown = A._thai_date_text(parsed) if parsed else raw_shown
+    return A._MSG_BAD_DATE_CUSTOMER % {"date": shown, "today": A._thai_date_text(TODAY)}
+
+
 def test_parser():
     d = A._parse_booking_date
     check("parser: iso", d("2026-12-05") is not None and d("2026-12-05").isoformat() == "2026-12-05")
@@ -212,7 +217,34 @@ test_unparseable_blocked()
 test_far_future_blocked()
 test_thai_date_normalised()
 test_guard_disabled()
+
+def test_bad_date_message_content():
+    reset()
+    A.PENDING_BOOKINGS[KEY] = draft_with(booking_date=PAST.isoformat())
+    with patch.object(A, "save_booking_to_sheets", return_value=True):
+        reply, alert = run()
+    check("bad-date reply names parsed date", A._thai_date_text(PAST) in reply, reply[:60])
+    check("bad-date reply names today", A._thai_date_text(TODAY) in reply, reply[:60])
+    check("bad-date reply has no placeholder", "%(" not in reply, reply[:60])
+
+    reset()
+    A.PENDING_BOOKINGS[KEY] = draft_with(booking_date="soon")
+    with patch.object(A, "save_booking_to_sheets", return_value=True):
+        reply2, alert2 = run()
+    check("junk reply echoes raw value", "soon" in reply2, reply2[:60])
+    check("junk reply has no placeholder", "%(" not in reply2, reply2[:60])
+
+
+def test_thai_date_text():
+    d = A._thai_date_text
+    check("thai_text none", d(None) == "-", d(None))
+    check("thai_text known", d(TODAY) == "%d %s %d" % (TODAY.day, A.THAI_MONTHS[TODAY.month], TODAY.year + 543), d(TODAY))
+
+
 test_parser()
+test_bad_date_message_content()
+test_thai_date_text()
+
 
 print("")
 print("TOTAL: %d checks, %d failed" % (len(RESULTS), RESULTS.count(False)))
