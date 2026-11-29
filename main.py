@@ -352,6 +352,12 @@ async def log_shops_on_startup():
             logger.warning("      warning: %s" % warning)
     if not shops:
         logger.info("  none. add <SHOP>_LINE_CHANNEL_ACCESS_TOKEN and <SHOP>_LINE_CHANNEL_SECRET")
+
+    import os as _os
+
+    reserved = [k for k in ("DEFAULT", "GLOBAL") if any(v.startswith(k + "_") for v in _os.environ)]
+    if reserved:
+        logger.info("  reserved prefixes present: %s (callable via /bot/<name>/webhook)", ", ".join(reserved))
     logger.info("=" * 64)
 
 

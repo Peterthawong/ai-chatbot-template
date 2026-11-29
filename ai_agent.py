@@ -21,7 +21,6 @@ CACHE_TTL_SECONDS = int(os.getenv("KNOWLEDGE_CACHE_TTL", "60"))  # seconds; 0 = 
 
 GROQ_PRIMARY_MODELS = [
     "openai/gpt-oss-120b",
-    "llama-3.3-70b-versatile",
 ]
 
 PROVIDER_ORDER = [
@@ -378,7 +377,32 @@ async def _call_groq(
                 return text
             except Exception as e:
                 logger.warning(f"[{shop_id}] Groq ({model}) failed: {e}")
+                _cool_if_fatal("groq", e)
     return None
+
+
+_PROVIDER_COOLDOWN = {}
+COOLDOWN_AUTH = float(os.getenv("PROVIDER_COOLDOWN_AUTH", "900"))
+COOLDOWN_RATE = float(os.getenv("PROVIDER_COOLDOWN_RATE", "60"))
+
+
+def _provider_ready(name: str) -> bool:
+    return time.time() >= _PROVIDER_COOLDOWN.get(name, 0)
+
+
+def _cool_provider(name: str, seconds: float, reason: str) -> None:
+    _PROVIDER_COOLDOWN[name] = time.time() + seconds
+    logger.warning("provider %s cooling down %ds (%s)", name, int(seconds), reason)
+
+
+def _cool_if_fatal(name: str, exc: BaseException) -> None:
+    msg = repr(exc)
+    if "404" in msg or "Not Found" in msg or "not_found" in msg:
+        _cool_provider(name, COOLDOWN_AUTH, "model unavailable")
+    elif "401" in msg or "403" in msg or "Unauthorized" in msg or "Forbidden" in msg or "PERMISSION_DENIED" in msg:
+        _cool_provider(name, COOLDOWN_AUTH, "auth rejected")
+    elif "429" in msg or "RESOURCE_EXHAUSTED" in msg or "Too Many Requests" in msg:
+        _cool_provider(name, COOLDOWN_RATE, "rate limited")
 
 
 async def _call_openai(
@@ -423,6 +447,7 @@ async def _call_openai(
                 return text
             except Exception as e:
                 logger.warning(f"[{shop_id}] OpenAI ({model}) failed: {e}")
+                _cool_if_fatal("openai", e)
     return None
 
 
@@ -464,6 +489,7 @@ async def _call_gemini_fallback(
                 return response.text.strip()
         except Exception as e:
             logger.warning(f"[{shop_id}] Gemini fallback ({model_name}) failed after {time.time() - t0:.2f}s: {e}")
+            _cool_if_fatal("gemini", e)
     return None
 
 
@@ -534,6 +560,9 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
     openai_key = config.get("openai_api_key") or os.getenv("OPENAI_API_KEY", "").strip()
 
     for provider in PROVIDER_ORDER:
+        if not _provider_ready(provider):
+            logger.info(f"[{shop_id}] provider={provider} skipped: cooling down")
+            continue
         if provider == "openai":
             if not openai_key:
                 logger.warning(f"[{shop_id}] provider=openai skipped: OPENAI_API_KEY not set")
