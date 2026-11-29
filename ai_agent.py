@@ -14,8 +14,8 @@ from sheets_service import get_shop_knowledge, save_booking_to_sheets
 logger = logging.getLogger(__name__)
 
 # เก็บประวัติแชท (จำ 8 ข้อความล่าสุด), คิวรอยืนยัน และ Cache ข้อมูลร้านใน RAM
-CHAT_HISTORIES: dict[tuple[str, str], list[dict[str, str]]] = {}
-PENDING_BOOKINGS: dict[tuple[str, str], dict] = {}
+CHAT_HISTORIES = db.SqliteDict("chat_history")
+PENDING_BOOKINGS = db.SqliteDict("pending_booking")
 KNOWLEDGE_CACHE: dict[str, tuple[float, str]] = {}
 CACHE_TTL_SECONDS = int(os.getenv("KNOWLEDGE_CACHE_TTL", "60"))  # seconds; 0 = always fresh
 
@@ -259,7 +259,9 @@ async def _commit_booking(config: dict, session_key: tuple, user_id: str):
             reason = "date too far ahead %s" % (parsed_date.isoformat(),)
         if reason:
             logger.warning(f"[{shop_id}] Booking blocked: {reason}")
-            PENDING_BOOKINGS[session_key]["booking_date"] = ""
+            _cleared = dict(PENDING_BOOKINGS.get(session_key) or {})
+            _cleared["booking_date"] = ""
+            PENDING_BOOKINGS[session_key] = _cleared
             shown_date = _thai_date_text(parsed_date) if parsed_date else (raw_date or "-")
             logger.info(f"[{shop_id}] Bad-date reply shows {shown_date!r} vs today {_thai_date_text(today)!r}")
             return _MSG_BAD_DATE_CUSTOMER % {"date": shown_date, "today": _thai_date_text(today)}, (

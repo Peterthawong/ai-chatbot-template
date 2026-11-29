@@ -130,7 +130,7 @@ def test_success():
     check("success: shop_id passed", kw.get("shop_id") == "testshop", kw.get("shop_id"))
     check("success: customer_name passed", kw.get("customer_name") == "Ann", kw.get("customer_name"))
     check("success: date normalised to iso", kw.get("booking_date") == FUTURE.isoformat(), kw.get("booking_date"))
-    check("success: draft removed", KEY not in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS))
+    check("success: draft removed", KEY not in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS.keys()))
     check("success: ok reply", reply == expected_ok_reply(DRAFT), reply[:30])
     check("success: ok admin alert", alert == expected_ok_alert(DRAFT), (alert or "")[:30])
     check("success: db marked synced", len(FAKE.synced) == 1, FAKE.synced)
@@ -142,7 +142,7 @@ def test_failure():
     A.PENDING_BOOKINGS[KEY] = dict(DRAFT)
     with patch.object(A, "save_booking_to_sheets", return_value=False):
         reply, alert = run()
-    check("failure: draft cleared", KEY not in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS))
+    check("failure: draft cleared", KEY not in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS.keys()))
     check("failure: customer told ok (db saved)", reply == expected_ok_reply(DRAFT), reply[:30])
     check("failure: db marked failed", len(FAKE.failed) == 1, FAKE.failed)
     check("failure: db not synced", len(FAKE.synced) == 0, FAKE.synced)
@@ -168,7 +168,7 @@ def test_timeout():
             reply, alert = run()
     finally:
         A.BOOKING_SAVE_TIMEOUT = old
-    check("timeout: draft cleared", KEY not in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS))
+    check("timeout: draft cleared", KEY not in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS.keys()))
     check("timeout: customer told ok (db saved)", reply == expected_ok_reply(DRAFT), reply[:30])
     check("timeout: db marked failed", len(FAKE.failed) == 1, FAKE.failed)
     check("timeout: admin warned", alert is not None)
@@ -183,7 +183,7 @@ def test_exception():
 
     with patch.object(A, "save_booking_to_sheets", side_effect=boom):
         reply, alert = run()
-    check("exception: draft cleared", KEY not in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS))
+    check("exception: draft cleared", KEY not in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS.keys()))
     check("exception: customer told ok (db saved)", reply == expected_ok_reply(DRAFT), reply[:30])
     check("exception: db marked failed", len(FAKE.failed) == 1, FAKE.failed)
     check("exception: admin warned", alert is not None)
@@ -207,7 +207,7 @@ def test_past_date_blocked():
     check("past date: save not called", m.call_count == 0, m.call_count)
     check("past date: bad-date reply", reply == expected_bad_date(PAST.isoformat(), PAST), reply[:40])
     check("past date: admin warned", alert is not None)
-    check("past date: draft kept", KEY in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS))
+    check("past date: draft kept", KEY in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS.keys()))
     check("past date: draft date cleared", A.PENDING_BOOKINGS[KEY].get("booking_date") == "", A.PENDING_BOOKINGS[KEY].get("booking_date"))
 
 
@@ -289,7 +289,7 @@ def test_duplicate_booking():
     check("duplicate: sheet not called again", m.call_count == 0, m.call_count)
     check("duplicate: duplicate reply", reply == A._MSG_DUPLICATE_CUSTOMER, reply[:30])
     check("duplicate: no admin alert", alert is None, alert)
-    check("duplicate: draft cleared", KEY not in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS))
+    check("duplicate: draft cleared", KEY not in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS.keys()))
 
 
 def test_db_unavailable_fallback():

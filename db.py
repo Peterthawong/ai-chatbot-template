@@ -1,9 +1,10 @@
 import hashlib
+import json
 import logging
 import os
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -41,6 +42,14 @@ CREATE TABLE IF NOT EXISTS bookings (
     synced_at     TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_bookings_shop_status ON bookings (shop_id, status);
+
+CREATE TABLE IF NOT EXISTS kv_state (
+    namespace  TEXT NOT NULL,
+    key        TEXT NOT NULL,
+    value      TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (namespace, key)
+);
 """
 
 
@@ -166,3 +175,100 @@ def get_booking(uid: str):
     with _connect() as conn:
         row = conn.execute("SELECT * FROM bookings WHERE booking_uid = ?", (uid,)).fetchone()
         return dict(row) if row else None
+
+
+_MISSING = object()
+
+
+class SqliteDict:
+    """Tuple-keyed mapping backed by SQLite so state survives restarts."""
+
+    def __init__(self, namespace: str):
+        self.namespace = namespace
+
+    @staticmethod
+    def _encode(key) -> str:
+        if isinstance(key, tuple):
+            return "|".join(str(part) for part in key)
+        return str(key)
+
+    def get(self, key, default=None):
+        with _connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM kv_state WHERE namespace = ? AND key = ?",
+                (self.namespace, self._encode(key)),
+            ).fetchone()
+        if row is None:
+            return default
+        return json.loads(row["value"])
+
+    def __getitem__(self, key):
+        value = self.get(key, _MISSING)
+        if value is _MISSING:
+            raise KeyError(key)
+        return value
+
+    def __setitem__(self, key, value):
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        with _connect() as conn:
+            conn.execute(
+                "INSERT INTO kv_state (namespace, key, value, updated_at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(namespace, key) DO UPDATE SET value = excluded.value, "
+                "updated_at = excluded.updated_at",
+                (self.namespace, self._encode(key), json.dumps(value, ensure_ascii=False), now),
+            )
+
+    def __contains__(self, key):
+        with _connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM kv_state WHERE namespace = ? AND key = ?",
+                (self.namespace, self._encode(key)),
+            ).fetchone()
+        return row is not None
+
+    def pop(self, key, default=None):
+        value = self.get(key, _MISSING)
+        if value is _MISSING:
+            return default
+        with _connect() as conn:
+            conn.execute(
+                "DELETE FROM kv_state WHERE namespace = ? AND key = ?",
+                (self.namespace, self._encode(key)),
+            )
+        return value
+
+    def keys(self):
+        with _connect() as conn:
+            rows = conn.execute(
+                "SELECT key FROM kv_state WHERE namespace = ?", (self.namespace,)
+            ).fetchall()
+        return [row["key"] for row in rows]
+
+    def __iter__(self):
+        return iter(self.keys())
+
+    def __len__(self):
+        with _connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM kv_state WHERE namespace = ?", (self.namespace,)
+            ).fetchone()
+        return int(row["n"])
+
+    def clear(self):
+        with _connect() as conn:
+            conn.execute("DELETE FROM kv_state WHERE namespace = ?", (self.namespace,))
+
+
+def prune_state(chat_days: int = 30, pending_days: int = 7) -> int:
+    """Drop stale state rows so the database file does not grow forever."""
+    removed = 0
+    now = datetime.now(timezone.utc)
+    with _connect() as conn:
+        for namespace, days in (("chat_history", chat_days), ("pending_booking", pending_days)):
+            cutoff = (now - timedelta(days=days)).isoformat(timespec="seconds")
+            cur = conn.execute(
+                "DELETE FROM kv_state WHERE namespace = ? AND updated_at < ?",
+                (namespace, cutoff),
+            )
+            removed += cur.rowcount or 0
+    return removed
