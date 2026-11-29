@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import secrets
 import time
 
 from fastapi import FastAPI, Request, HTTPException
@@ -30,6 +31,7 @@ app = FastAPI(title="Multi-Tenant AI Chatbot Engine")
 
 PUSH_COUNTER = {}
 PENDING_ALERT_TS = {}
+ADMIN_API_KEY = os.getenv("ADMIN_API_KEY", "").strip()
 PENDING_ALERT_INTERVAL = int(os.getenv("PENDING_ALERT_INTERVAL", "3600"))
 
 @app.get("/")
@@ -148,8 +150,20 @@ async def _maybe_alert_pending(config, error_text: str) -> None:
         logger.error("[%s] pending alert failed: %r", shop_id, exc)
 
 
+def _require_admin_key(request: Request) -> None:
+    """Reject admin calls unless ADMIN_API_KEY matches. Fails closed when unset."""
+    if not ADMIN_API_KEY:
+        logger.warning("admin endpoint called but ADMIN_API_KEY is not set")
+        raise HTTPException(status_code=403, detail="admin endpoints disabled: set ADMIN_API_KEY")
+    provided = request.headers.get("X-Admin-Key", "")
+    if not secrets.compare_digest(provided, ADMIN_API_KEY):
+        logger.warning("admin endpoint rejected: bad key from %s", request.client.host if request.client else "?")
+        raise HTTPException(status_code=401, detail="invalid admin key")
+
+
 @app.post("/admin/{shop_id}/resync")
-async def resync_pending(shop_id: str, limit: int = 20):
+async def resync_pending(shop_id: str, request: Request, limit: int = 20):
+    _require_admin_key(request)
     try:
         shop_config = get_shop_config(shop_id)
     except HTTPException as exc:
@@ -223,6 +237,7 @@ async def shop_health(shop_id: str, ping: bool = False):
         "warnings": list(info["warnings"]),
         "push_sent": PUSH_COUNTER.get(shop_id.lower(), 0),
         "pending_sync": pending_sync,
+        "admin_auth": "enabled" if ADMIN_API_KEY else "disabled",
         "configured": False,
     }
 
