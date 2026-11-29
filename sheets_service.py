@@ -2,7 +2,7 @@ import time
 import json
 import httpx
 
-async def get_shop_knowledge(shop_id: str, apps_script_url: str) -> str:
+async def get_shop_knowledge(shop_id: str, apps_script_url: str, raise_on_error: bool = False) -> str:
     # Fresh fetch every call; single-layer cache lives in ai_agent.py
     if not apps_script_url:
         return ""
@@ -28,7 +28,9 @@ async def get_shop_knowledge(shop_id: str, apps_script_url: str) -> str:
 
             return text
     except Exception as e:
-        print(f"[{shop_id}] Error fetching sheets knowledge: {e}")
+        print(f"[{shop_id}] Error fetching sheets knowledge: {type(e).__name__}: {e}")
+        if raise_on_error:
+            raise
         return ""
 
 

@@ -20,6 +20,87 @@ def _first_env(*names: str) -> str:
     return ""
 
 
+RESERVED_SHOP_PREFIXES = ("DEFAULT", "GLOBAL")
+
+SHOP_ENV_SUFFIXES = (
+    "_LINE_CHANNEL_ACCESS_TOKEN",
+    "_LINE_TOKEN",
+    "_LINE_CHANNEL_SECRET",
+    "_LINE_SECRET",
+    "_SHOP_NAME",
+    "_APPS_SCRIPT_URL",
+    "_STATIC_KNOWLEDGE",
+    "_ADMIN_IDS",
+    "_OPENAI_API_KEY",
+    "_GROQ_API_KEY",
+    "_GEMINI_API_KEY",
+    "_ENABLE_SHEETS",
+    "_ENABLE_BOOKING",
+)
+
+
+def discover_shop_ids() -> dict:
+    found = {}
+    for key in os.environ:
+        for suffix in SHOP_ENV_SUFFIXES:
+            if key.endswith(suffix):
+                prefix = key[: -len(suffix)]
+                if prefix and prefix.upper() not in RESERVED_SHOP_PREFIXES:
+                    found.setdefault(prefix, set()).add(suffix[1:])
+                break
+    return found
+
+
+def inspect_shop_env(shop_id: str) -> dict:
+    prefix = shop_id.strip().upper()
+    raw_prefixes = sorted([p for p in discover_shop_ids() if p.upper() == prefix])
+
+    fields = {}
+    sources = {}
+    for name in (
+        "LINE_CHANNEL_ACCESS_TOKEN",
+        "LINE_TOKEN",
+        "LINE_CHANNEL_SECRET",
+        "LINE_SECRET",
+        "APPS_SCRIPT_URL",
+        "STATIC_KNOWLEDGE",
+        "ADMIN_IDS",
+        "OPENAI_API_KEY",
+        "GROQ_API_KEY",
+        "GEMINI_API_KEY",
+    ):
+        candidates = [prefix, prefix.lower()] + [p for p in raw_prefixes if p not in (prefix, prefix.lower())]
+        hit = ""
+        for candidate in candidates:
+            if _first_env(candidate + "_" + name):
+                hit = candidate
+                break
+        fields[name] = "SET" if hit else "MISSING"
+        if hit:
+            sources[name] = hit
+
+    warnings = []
+    if not raw_prefixes:
+        warnings.append("no env vars found for prefix " + prefix)
+    for raw in raw_prefixes:
+        if raw != raw.upper():
+            warnings.append(
+                "env prefix " + raw + " is not uppercase; on Linux it will not match /bot/" + shop_id.lower() + "/webhook"
+            )
+    if fields["LINE_CHANNEL_ACCESS_TOKEN"] == "MISSING" and fields["LINE_TOKEN"] == "MISSING":
+        warnings.append("LINE token missing (shop will answer 404)")
+    if fields["LINE_CHANNEL_SECRET"] == "MISSING" and fields["LINE_SECRET"] == "MISSING":
+        warnings.append("LINE secret missing (shop will answer 404)")
+
+    return {
+        "prefix": prefix,
+        "raw_prefixes": raw_prefixes,
+        "fields": fields,
+        "sources": sources,
+        "warnings": warnings,
+    }
+
+
 def get_shop_config(shop_id: str) -> dict:
     prefix = shop_id.strip().upper()
     line_token = _first_env(f"{prefix}_LINE_CHANNEL_ACCESS_TOKEN", f"{prefix}_LINE_TOKEN")
