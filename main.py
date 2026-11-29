@@ -30,8 +30,8 @@ logger = logging.getLogger(__name__)
 app = FastAPI(title="Multi-Tenant AI Chatbot Engine")
 
 PUSH_COUNTER = {}
-RATE_USER_PER_MIN = int(os.getenv("RATE_USER_PER_MIN", "40"))
-RATE_SHOP_PER_MIN = int(os.getenv("RATE_SHOP_PER_MIN", "400"))
+RATE_USER_PER_MIN = int(os.getenv("RATE_USER_PER_MIN", "15"))
+RATE_SHOP_PER_MIN = int(os.getenv("RATE_SHOP_PER_MIN", "150"))
 RATE_NOTICE_INTERVAL = float(os.getenv("RATE_NOTICE_INTERVAL", "30"))
 
 _USER_HITS = {}

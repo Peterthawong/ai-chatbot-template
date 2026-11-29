@@ -81,7 +81,18 @@ def inspect_shop_env(shop_id: str) -> dict:
 
     warnings = []
     if not raw_prefixes:
-        warnings.append("no env vars found for prefix " + prefix)
+        direct = any(
+            _first_env(prefix + "_" + name)
+            for name in (
+                "LINE_CHANNEL_ACCESS_TOKEN",
+                "LINE_TOKEN",
+                "LINE_CHANNEL_SECRET",
+                "LINE_SECRET",
+                "APPS_SCRIPT_URL",
+            )
+        )
+        if not direct:
+            warnings.append("no env vars found for prefix " + prefix)
     for raw in raw_prefixes:
         if raw != raw.upper():
             warnings.append(
