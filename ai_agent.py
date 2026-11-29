@@ -13,7 +13,7 @@ from sheets_service import get_shop_knowledge, save_booking_to_sheets
 CHAT_HISTORIES: dict[tuple[str, str], list[dict[str, str]]] = {}
 PENDING_BOOKINGS: dict[tuple[str, str], dict] = {}
 KNOWLEDGE_CACHE: dict[str, tuple[float, str]] = {}
-CACHE_TTL_SECONDS = 300  # จำข้อมูลร้านไว้ 5 นาที
+CACHE_TTL_SECONDS = int(os.getenv("KNOWLEDGE_CACHE_TTL", "60"))  # seconds; 0 = always fresh
 
 GROQ_PRIMARY_MODELS = [
     "openai/gpt-oss-120b",
@@ -37,8 +37,9 @@ def _get_thai_now_text() -> str:
 
 
 async def _get_cached_knowledge(shop_id: str, apps_script_url: str) -> str:
+    cache_key = f"{shop_id}|{apps_script_url}"
     now = time.time()
-    cached = KNOWLEDGE_CACHE.get(shop_id)
+    cached = KNOWLEDGE_CACHE.get(cache_key)
     if cached and cached[0] > now:
         return cached[1]
     try:
@@ -47,11 +48,20 @@ async def _get_cached_knowledge(shop_id: str, apps_script_url: str) -> str:
             timeout=6.0
         )
         if fresh_text:
-            KNOWLEDGE_CACHE[shop_id] = (now + CACHE_TTL_SECONDS, fresh_text)
+            KNOWLEDGE_CACHE[cache_key] = (now + CACHE_TTL_SECONDS, fresh_text)
             return fresh_text
     except Exception as e:
         print(f"[{shop_id}] Sheets fetch timeout/error: {e}")
+    # return stale value but do NOT extend its TTL
     return cached[1] if cached else ""
+
+
+def clear_knowledge_cache(shop_id: str) -> int:
+    targets = [k for k in KNOWLEDGE_CACHE if k.split("|")[0] == shop_id]
+    for k in targets:
+        KNOWLEDGE_CACHE.pop(k, None)
+    return len(targets)
+
 
 
 async def _call_groq(

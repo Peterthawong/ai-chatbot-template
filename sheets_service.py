@@ -2,18 +2,10 @@ import time
 import json
 import httpx
 
-_KNOWLEDGE_CACHE: dict[str, tuple[float, str]] = {}
-CACHE_TTL_SECONDS = 300
-
-
 async def get_shop_knowledge(shop_id: str, apps_script_url: str) -> str:
+    # Fresh fetch every call; single-layer cache lives in ai_agent.py
     if not apps_script_url:
         return ""
-
-    now = time.time()
-    cached = _KNOWLEDGE_CACHE.get(shop_id)
-    if cached and (now - cached[0]) < CACHE_TTL_SECONDS:
-        return cached[1]
 
     try:
         async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
@@ -34,12 +26,11 @@ async def get_shop_knowledge(shop_id: str, apps_script_url: str) -> str:
             else:
                 text = raw_text
 
-            if text:
-                _KNOWLEDGE_CACHE[shop_id] = (now, text)
             return text
     except Exception as e:
         print(f"[{shop_id}] Error fetching sheets knowledge: {e}")
-        return cached[1] if cached else ""
+        return ""
+
 
 
 def save_booking_to_sheets(
