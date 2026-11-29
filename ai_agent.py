@@ -20,6 +20,12 @@ GROQ_PRIMARY_MODELS = [
     "llama-3.3-70b-versatile",
 ]
 
+PROVIDER_ORDER = [
+    p.strip().lower()
+    for p in os.getenv("AI_PROVIDER_ORDER", "groq,openai,gemini").split(",")
+    if p.strip()
+]
+
 THAI_TZ = timezone(timedelta(hours=7))
 THAI_DAYS = ["จันทร์", "อังคาร", "พุธ", "พฤหัสบดี", "ศุกร์", "เสาร์", "อาทิตย์"]
 THAI_MONTHS = [
@@ -190,6 +196,51 @@ async def _call_groq(
     return None
 
 
+async def _call_openai(
+    api_key: str,
+    models: list,
+    system_instruction: str,
+    history: list,
+    user_message: str,
+    shop_id: str,
+    timeout_sec: float = 10.0,
+):
+    messages = [{"role": "system", "content": system_instruction}]
+    for msg in history:
+        role = "assistant" if msg["role"] == "model" else "user"
+        messages.append({"role": role, "content": msg["text"]})
+    messages.append({"role": "user", "content": user_message})
+
+    async with httpx.AsyncClient(timeout=timeout_sec) as http_client:
+        for model in models:
+            try:
+                t0 = time.time()
+                res = await http_client.post(
+                    "https://api.openai.com/v1/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "model": model,
+                        "messages": messages,
+                        "temperature": 0.3,
+                        "max_tokens": 450,
+                    },
+                )
+                res.raise_for_status()
+                data = res.json()
+                text = (data["choices"][0]["message"]["content"] or "").strip()
+                if not text:
+                    print(f"[{shop_id}] OpenAI ({model}) returned empty text")
+                    continue
+                print(f"[{shop_id}] OpenAI ({model}) responded in {time.time() - t0:.2f}s")
+                return text
+            except Exception as e:
+                print(f"[{shop_id}] OpenAI ({model}) failed: {e}")
+    return None
+
+
 async def _call_gemini_fallback(
     config: dict,
     system_instruction: str,
@@ -292,31 +343,56 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
     history = CHAT_HISTORIES.get(session_key, [])
     raw_text: str | None = None
 
-    # 3. ด่านที่ 1: ยิง Groq เป็นตัวหลักเพื่อความเร็วสูงสุด
+    # 3-4. Provider chain (order via AI_PROVIDER_ORDER env)
     groq_key = config.get("groq_api_key") or os.getenv("GROQ_API_KEY", "").strip()
-    if groq_key:
-        raw_text = await _call_groq(
-            groq_api_key=groq_key,
-            system_instruction=system_instruction,
-            history=history,
-            user_message=user_message,
-            shop_id=shop_id,
-            timeout_sec=8.0,
-        )
+    openai_key = config.get("openai_api_key") or os.getenv("OPENAI_API_KEY", "").strip()
 
-    # 4. ด่านที่ 2: หาก Groq โควต้าเต็มหรือติดปัญหา -> สลับไปใช้ Gemini สำรองอัตโนมัติ
-    if not raw_text:
-        raw_text = await _call_gemini_fallback(
-            config=config,
-            system_instruction=system_instruction,
-            history=history,
-            user_message=user_message,
-            shop_id=shop_id,
-            t0=t0,
-            timeout_ms=8000,
-        )
+    for provider in PROVIDER_ORDER:
+        if provider == "openai":
+            if not openai_key:
+                print(f"[{shop_id}] provider=openai skipped: OPENAI_API_KEY not set")
+                continue
+            raw_text = await _call_openai(
+                api_key=openai_key,
+                models=config.get("openai_models") or ["gpt-4o-mini"],
+                system_instruction=system_instruction,
+                history=history,
+                user_message=user_message,
+                shop_id=shop_id,
+                timeout_sec=float(os.getenv("OPENAI_TIMEOUT", "10")),
+            )
+        elif provider == "groq":
+            if not groq_key:
+                print(f"[{shop_id}] provider=groq skipped: GROQ_API_KEY not set")
+                continue
+            raw_text = await _call_groq(
+                groq_api_key=groq_key,
+                system_instruction=system_instruction,
+                history=history,
+                user_message=user_message,
+                shop_id=shop_id,
+                timeout_sec=float(os.getenv("GROQ_TIMEOUT", "8")),
+            )
+        elif provider == "gemini":
+            raw_text = await _call_gemini_fallback(
+                config=config,
+                system_instruction=system_instruction,
+                history=history,
+                user_message=user_message,
+                shop_id=shop_id,
+                t0=t0,
+                timeout_ms=int(os.getenv("GEMINI_TIMEOUT_MS", "8000")),
+            )
+        else:
+            print(f"[{shop_id}] unknown provider '{provider}' in AI_PROVIDER_ORDER, skipped")
+            continue
+
+        if raw_text:
+            print(f"[{shop_id}] answered by {provider}")
+            break
 
     if not raw_text:
+        print(f"[{shop_id}] ALL PROVIDERS FAILED order={PROVIDER_ORDER} " f"openai={'yes' if openai_key else 'no'} groq={'yes' if groq_key else 'no'} " f"gemini={'yes' if config.get('ai_api_key') else 'no'}")
         return "ขออภัยค่ะ ขณะนี้ระบบ AI มีผู้ใช้งานหนาแน่นชั่วคราว รบกวนพิมพ์ข้อความใหม่อีกครั้งในสักครู่นะคะ 🙏", None, None
 
     # 5. บันทึกประวัติแชท (เก็บสูงสุด 8 ข้อความล่าสุด)
