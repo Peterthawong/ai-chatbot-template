@@ -11,7 +11,7 @@ from linebot.v3.messaging import (
 )
 from linebot.v3.webhooks import MessageEvent, TextMessageContent
 from config import get_shop_config
-from ai_agent import ask_shop_ai
+from ai_agent import ask_shop_ai, clear_knowledge_cache
 
 app = FastAPI(title="Multi-Tenant AI Chatbot Engine")
 
@@ -50,6 +50,17 @@ async def line_webhook(shop_id: str, request: Request):
                     ReplyMessageRequest(
                         reply_token=event.reply_token,
                         messages=[TextMessage(text=f"รหัสรับการแจ้งเตือน (User ID) ของคุณคือ:\n{user_id}\n\n(คัดลอกรหัสนี้ส่งให้ผู้ดูแลระบบเพื่อเปิดรับการแจ้งเตือนได้เลยครับ)")]
+                    )
+                )
+                continue
+
+            # Admin only: /refresh clears knowledge cache so sheet edits show up instantly
+            if user_text in ("/refresh", "/reload") and user_id in config["admin_ids"]:
+                cleared = clear_knowledge_cache(config["shop_id"])
+                await line_bot_api.reply_message(
+                    ReplyMessageRequest(
+                        reply_token=event.reply_token,
+                        messages=[TextMessage(text=f"🔄 ล้างแคชข้อมูลร้านแล้ว {cleared} รายการ\nข้อความถัดไปจะดึงข้อมูลใหม่จาก Google Sheets ครับ")]
                     )
                 )
                 continue
