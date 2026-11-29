@@ -25,7 +25,7 @@ GROQ_PRIMARY_MODELS = [
 
 PROVIDER_ORDER = [
     p.strip().lower()
-    for p in os.getenv("AI_PROVIDER_ORDER", "groq,openai,gemini").split(",")
+    for p in os.getenv("AI_PROVIDER_ORDER", "groq,gemini").split(",")
     if p.strip()
 ]
 
