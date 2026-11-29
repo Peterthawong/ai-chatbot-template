@@ -360,6 +360,12 @@ async def log_shops_on_startup():
         logger.info("  reserved prefixes present: %s (callable via /bot/<name>/webhook)", ", ".join(reserved))
     logger.info("=" * 64)
 
+    try:
+        removed = db.prune_state()
+        logger.info("state pruned: %d stale rows", removed)
+    except Exception as exc:
+        logger.error("state prune failed: %r", exc)
+
 
 @app.post("/bot/{shop_id}/webhook")
 async def line_webhook(shop_id: str, request: Request):
