@@ -1,0 +1,219 @@
+import asyncio
+import time
+from datetime import datetime, timedelta
+from unittest.mock import patch
+
+import ai_agent as A
+
+CONFIG = {
+    "shop_id": "testshop",
+    "shop_name": "TestShop",
+    "apps_script_url": "https://example.invalid/exec",
+}
+
+TODAY = datetime.now(A.THAI_TZ).date()
+FUTURE = TODAY + timedelta(days=30)
+PAST = TODAY - timedelta(days=400)
+
+DRAFT = {
+    "customer_name": "Ann",
+    "phone": "0812345678",
+    "service_name": "Facial",
+    "booking_date": FUTURE.isoformat(),
+    "booking_time": "14:00",
+    "note": "-",
+}
+
+KEY = ("testshop", "U123")
+RESULTS = []
+
+
+def check(name, cond, extra=""):
+    cond = bool(cond)
+    RESULTS.append(cond)
+    print(("PASS  " if cond else "FAIL  ") + name + ("" if cond else "   <- " + repr(extra)))
+
+
+def reset():
+    A.PENDING_BOOKINGS.clear()
+
+
+def draft_with(**overrides):
+    d = dict(DRAFT)
+    d.update(overrides)
+    return d
+
+
+def expected_ok_reply(b):
+    return A._MSG_OK_CUSTOMER % {"shop": "TestShop", "summary": A._booking_summary(b)}
+
+
+def expected_ok_alert(b):
+    return A._MSG_OK_ADMIN % {"shop": "TestShop", "summary": A._booking_summary(b)}
+
+
+def expected_fail_alert(b):
+    return A._MSG_FAIL_ADMIN % {"shop": "TestShop", "summary": A._booking_summary(b)}
+
+
+def run(config=CONFIG, key=KEY, user="U123"):
+    return asyncio.run(A._commit_booking(config, key, user))
+
+
+def test_success():
+    reset()
+    A.PENDING_BOOKINGS[KEY] = dict(DRAFT)
+    with patch.object(A, "save_booking_to_sheets", return_value=True) as m:
+        reply, alert = run()
+    check("success: save called once", m.call_count == 1, m.call_count)
+    kw = m.call_args.kwargs
+    check("success: shop_id passed", kw.get("shop_id") == "testshop", kw.get("shop_id"))
+    check("success: customer_name passed", kw.get("customer_name") == "Ann", kw.get("customer_name"))
+    check("success: date normalised to iso", kw.get("booking_date") == FUTURE.isoformat(), kw.get("booking_date"))
+    check("success: draft removed", KEY not in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS))
+    check("success: ok reply", reply == expected_ok_reply(DRAFT), reply[:30])
+    check("success: ok admin alert", alert == expected_ok_alert(DRAFT), (alert or "")[:30])
+
+
+def test_failure():
+    reset()
+    A.PENDING_BOOKINGS[KEY] = dict(DRAFT)
+    with patch.object(A, "save_booking_to_sheets", return_value=False):
+        reply, alert = run()
+    check("failure: draft kept", KEY in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS))
+    check("failure: fail reply", reply == A._MSG_FAIL_CUSTOMER, reply[:30])
+    check("failure: admin warned", alert == expected_fail_alert(DRAFT), (alert or "")[:30])
+
+
+def test_timeout():
+    reset()
+    A.PENDING_BOOKINGS[KEY] = dict(DRAFT)
+    old = A.BOOKING_SAVE_TIMEOUT
+    A.BOOKING_SAVE_TIMEOUT = 0.2
+
+    def slow(*args, **kwargs):
+        time.sleep(0.7)
+        return True
+
+    try:
+        with patch.object(A, "save_booking_to_sheets", side_effect=slow):
+            reply, alert = run()
+    finally:
+        A.BOOKING_SAVE_TIMEOUT = old
+    check("timeout: draft kept", KEY in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS))
+    check("timeout: fail reply", reply == A._MSG_FAIL_CUSTOMER, reply[:30])
+    check("timeout: admin warned", alert is not None)
+
+
+def test_exception():
+    reset()
+    A.PENDING_BOOKINGS[KEY] = dict(DRAFT)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("sheet exploded")
+
+    with patch.object(A, "save_booking_to_sheets", side_effect=boom):
+        reply, alert = run()
+    check("exception: draft kept", KEY in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS))
+    check("exception: fail reply", reply == A._MSG_FAIL_CUSTOMER, reply[:30])
+    check("exception: admin warned", alert is not None)
+
+
+def test_no_draft():
+    reset()
+    with patch.object(A, "save_booking_to_sheets", return_value=True) as m:
+        reply, alert = run()
+    check("no draft: message", reply == A._MSG_NO_DRAFT, reply[:30])
+    check("no draft: no alert", alert is None, alert)
+    check("no draft: save not called", m.call_count == 0, m.call_count)
+
+
+def test_past_date_blocked():
+    reset()
+    bad = draft_with(booking_date=PAST.isoformat())
+    A.PENDING_BOOKINGS[KEY] = dict(bad)
+    with patch.object(A, "save_booking_to_sheets", return_value=True) as m:
+        reply, alert = run()
+    check("past date: save not called", m.call_count == 0, m.call_count)
+    check("past date: bad-date reply", reply == A._MSG_BAD_DATE_CUSTOMER, reply[:30])
+    check("past date: admin warned", alert is not None)
+    check("past date: draft kept", KEY in A.PENDING_BOOKINGS, list(A.PENDING_BOOKINGS))
+    check("past date: draft date cleared", A.PENDING_BOOKINGS[KEY].get("booking_date") == "", A.PENDING_BOOKINGS[KEY].get("booking_date"))
+
+
+def test_unparseable_blocked():
+    reset()
+    A.PENDING_BOOKINGS[KEY] = draft_with(booking_date="soon")
+    with patch.object(A, "save_booking_to_sheets", return_value=True) as m:
+        reply, alert = run()
+    check("junk date: save not called", m.call_count == 0, m.call_count)
+    check("junk date: bad-date reply", reply == A._MSG_BAD_DATE_CUSTOMER, reply[:30])
+
+
+def test_far_future_blocked():
+    reset()
+    far = TODAY + timedelta(days=A.BOOKING_MAX_DAYS_AHEAD + 30)
+    A.PENDING_BOOKINGS[KEY] = draft_with(booking_date=far.isoformat())
+    with patch.object(A, "save_booking_to_sheets", return_value=True) as m:
+        reply, alert = run()
+    check("far date: save not called", m.call_count == 0, m.call_count)
+    check("far date: bad-date reply", reply == A._MSG_BAD_DATE_CUSTOMER, reply[:30])
+
+
+def test_thai_date_normalised():
+    reset()
+    month_name = A.THAI_MONTHS[FUTURE.month]
+    thai_style = "%d %s %d" % (FUTURE.day, month_name, FUTURE.year + 543)
+    A.PENDING_BOOKINGS[KEY] = draft_with(booking_date=thai_style, booking_time="13.00")
+    with patch.object(A, "save_booking_to_sheets", return_value=True) as m:
+        reply, alert = run()
+    kw = m.call_args.kwargs
+    check("thai date: converted", kw.get("booking_date") == FUTURE.isoformat(), kw.get("booking_date"))
+    check("thai date: time normalised", kw.get("booking_time") == "13:00", kw.get("booking_time"))
+    check("thai date: ok reply", reply.startswith(A._MSG_OK_CUSTOMER.split("!")[0]), reply[:30])
+
+
+def test_guard_disabled():
+    reset()
+    A.PENDING_BOOKINGS[KEY] = draft_with(booking_date="2023-12-05")
+    old = A.BOOKING_DATE_GUARD
+    A.BOOKING_DATE_GUARD = False
+    try:
+        with patch.object(A, "save_booking_to_sheets", return_value=True) as m:
+            reply, alert = run()
+    finally:
+        A.BOOKING_DATE_GUARD = old
+    kw = m.call_args.kwargs
+    check("guard off: save called", m.call_count == 1, m.call_count)
+    check("guard off: old date passed through", kw.get("booking_date") == "2023-12-05", kw.get("booking_date"))
+
+
+def test_parser():
+    d = A._parse_booking_date
+    check("parser: iso", d("2026-12-05") is not None and d("2026-12-05").isoformat() == "2026-12-05")
+    check("parser: dmy slash be", d("5/12/2569").isoformat() == "2026-12-05", d("5/12/2569"))
+    check("parser: iso be", d("2569-12-05").isoformat() == "2026-12-05", d("2569-12-05"))
+    check("parser: junk is none", d("soon") is None, d("soon"))
+    check("parser: invalid day is none", d("2026-02-31") is None, d("2026-02-31"))
+    check("parser: empty is none", d("") is None, d(""))
+    t = A._parse_booking_time
+    check("parser: time dot", t("13.00") == "13:00", t("13.00"))
+    check("parser: time colon", t("9:5") == "09:05", t("9:05"))
+    check("parser: time junk", t("soon") is None, t("soon"))
+
+
+test_success()
+test_failure()
+test_timeout()
+test_exception()
+test_no_draft()
+test_past_date_blocked()
+test_unparseable_blocked()
+test_far_future_blocked()
+test_thai_date_normalised()
+test_guard_disabled()
+test_parser()
+
+print("")
+print("TOTAL: %d checks, %d failed" % (len(RESULTS), RESULTS.count(False)))
+raise SystemExit(1 if False in RESULTS else 0)

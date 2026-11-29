@@ -70,6 +70,106 @@ def clear_knowledge_cache(shop_id: str) -> int:
 
 
 
+def _env_bool(name: str, default: bool = False) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in ("true", "1", "yes", "on")
+
+
+BOOKING_DATE_GUARD = _env_bool("BOOKING_DATE_GUARD", True)
+BOOKING_MAX_DAYS_AHEAD = int(os.getenv("BOOKING_MAX_DAYS_AHEAD", "365"))
+
+_MSG_BAD_DATE_CUSTOMER = "ขออภัยค่ะ ระบบตรวจพบว่าวันที่ที่แจ้งไว้ไม่ถูกต้อง หรือเป็นวันที่ผ่านมาแล้ว 🙏\nรบกวนแจ้งวันที่ต้องการจองอีกครั้ง (เช่น 20 มกราคม 2570 หรือ 20/01/2570) แล้วพิมพ์ \"ยืนยัน\" อีกครั้งนะคะ"
+_MSG_BAD_DATE_ADMIN = "⚠️ ไม่ได้บันทึกคิว เพราะวันที่ไม่ผ่านการตรวจสอบ [%(shop)s]\n%(summary)s\nวันที่ที่ได้รับ: %(date)s\nกรุณาติดต่อลูกค้าเพื่อยืนยันวันนัดด้วยครับ"
+
+_DATE_RULE = (
+    "- วันที่ในแท็ก booking_date ต้องเป็นรูปแบบ YYYY-MM-DD และเป็นปี ค.ศ. เท่านั้น (ถ้าลูกค้าพิมพ์ปี พ.ศ. หรือชื่อเดือน ให้แปลงเป็น ค.ศ. ก่อน)\n"
+    "- ตัวอย่างการแปลง: 5 ธันวาคม 2569 -> 2026-12-05 , 5 ธ.ค. 69 -> 2026-12-05 , 12/05/2569 -> 2026-05-12\n"
+    "- ก่อนแนบแท็ก ให้ตรวจสอบว่า วันที่ในแท็กเป็นวันเดียวกับที่ทวนให้ลูกค้าเห็นในข้อความเดียวกัน และต้องไม่เป็นวันที่ผ่านมาแล้ว ถ้าผ่านมาแล้วให้ถามวันใหม่\n"
+)
+
+_THAI_DIGIT_TABLE = str.maketrans("๐๑๒๓๔๕๖๗๘๙", "0123456789")
+
+_THAI_MONTH_LOOKUP = {}
+for _mi in range(1, 13):
+    _THAI_MONTH_LOOKUP[THAI_MONTHS[_mi]] = _mi
+_THAI_MONTH_LOOKUP.update({
+    "มค": 1, "กพ": 2, "มีค": 3, "เมย": 4, "พค": 5, "มิย": 6,
+    "กค": 7, "สค": 8, "กย": 9, "ตค": 10, "พย": 11, "ธค": 12,
+    "มกรา": 1, "กุมภา": 2, "มีนา": 3, "เมษา": 4, "พฤษภา": 5, "มิถุนา": 6,
+    "กรกฎา": 7, "สิงหา": 8, "กันยา": 9, "ตุลา": 10, "พฤศจิกา": 11, "ธันวา": 12,
+})
+
+
+def _fix_year(year: int) -> int:
+    if 2400 <= year <= 2699:
+        return year - 543
+    if 0 <= year <= 99:
+        return (2500 + year) - 543 if year > 45 else 2000 + year
+    return year
+
+
+def _safe_date(year: int, month: int, day: int):
+    try:
+        return datetime(year, month, day).date()
+    except Exception:
+        return None
+
+
+def _parse_booking_date(raw_value: str):
+    s = (raw_value or "").translate(_THAI_DIGIT_TABLE).strip()
+    if not s:
+        return None
+    s = re.sub(r"\s+", " ", s)
+
+    m = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})$", s)
+    if m:
+        return _safe_date(_fix_year(int(m.group(1))), int(m.group(2)), int(m.group(3)))
+
+    m = re.match(r"^(\d{1,4})[./\-](\d{1,2})[./\-](\d{1,4})$", s)
+    if m:
+        first, mid, last = m.group(1), m.group(2), m.group(3)
+        if len(first) == 4:
+            return _safe_date(_fix_year(int(first)), int(mid), int(last))
+        if len(last) in (2, 4):
+            return _safe_date(_fix_year(int(last)), int(mid), int(first))
+        return None
+
+    m = re.search(r"(\d{1,2})\s*([\u0E00-\u0E7F.]{2,12})\s*(\d{2,4})", s)
+    if m:
+        day = int(m.group(1))
+        name = m.group(2).replace(".", "").strip()
+        year = int(m.group(3))
+        month = _THAI_MONTH_LOOKUP.get(name)
+        if not month:
+            for key, value in _THAI_MONTH_LOOKUP.items():
+                if key and key in name:
+                    month = value
+                    break
+        if month:
+            return _safe_date(_fix_year(year), month, day)
+
+    return None
+
+
+def _parse_booking_time(raw_value: str):
+    s = (raw_value or "").translate(_THAI_DIGIT_TABLE).strip()
+    if not s:
+        return None
+    m = re.search(r"(\d{1,2})\s*[:.]\s*(\d{1,2})", s)
+    if m:
+        hour, minute = int(m.group(1)), int(m.group(2))
+    else:
+        m = re.search(r"(\d{1,2})\s*$", s) or re.search(r"(\d{1,2})\s*น", s)
+        if not m:
+            return None
+        hour, minute = int(m.group(1)), 0
+    if 0 <= hour <= 23 and 0 <= minute <= 59:
+        return "%02d:%02d" % (hour, minute)
+    return None
+
+
 BOOKING_SAVE_TIMEOUT = float(os.getenv("BOOKING_SAVE_TIMEOUT", "10"))
 
 _MSG_OK_CUSTOMER = "✅ บันทึกการจองคิวเรียบร้อยแล้วค่ะ!\n\n%(summary)s\n\nขอบคุณที่ใช้บริการ '%(shop)s' ค่ะ 🙏"
@@ -117,23 +217,52 @@ def _booking_summary(b: dict) -> str:
 async def _commit_booking(config: dict, session_key: tuple, user_id: str):
     shop_id = config["shop_id"]
     shop_name = config["shop_name"]
-    b = PENDING_BOOKINGS.get(session_key)
-    if not b:
+    draft = PENDING_BOOKINGS.get(session_key)
+    if not draft:
         return _MSG_NO_DRAFT, None
 
-    summary = _booking_summary(b)
+    booking = dict(draft)
+    raw_date = str(booking.get("booking_date", "")).strip()
+    raw_time = str(booking.get("booking_time", "")).strip()
+
+    if BOOKING_DATE_GUARD:
+        parsed_date = _parse_booking_date(raw_date)
+        today = datetime.now(THAI_TZ).date()
+        reason = ""
+        if parsed_date is None:
+            reason = "unparseable date %r" % (raw_date,)
+        elif parsed_date < today:
+            reason = "date in the past %s" % (parsed_date.isoformat(),)
+        elif parsed_date > today + timedelta(days=BOOKING_MAX_DAYS_AHEAD):
+            reason = "date too far ahead %s" % (parsed_date.isoformat(),)
+        if reason:
+            print(f"[{shop_id}] Booking blocked: {reason}")
+            PENDING_BOOKINGS[session_key]["booking_date"] = ""
+            return _MSG_BAD_DATE_CUSTOMER, (
+                _MSG_BAD_DATE_ADMIN
+                % {"shop": shop_name, "summary": _booking_summary(booking), "date": raw_date or "-"}
+            )
+        booking["booking_date"] = parsed_date.isoformat()
+
+    parsed_time = _parse_booking_time(raw_time)
+    if parsed_time:
+        booking["booking_time"] = parsed_time
+    else:
+        print(f"[{shop_id}] Booking time not normalised: {raw_time!r}")
+
+    summary = _booking_summary(booking)
     ok = False
     try:
         ok = await asyncio.wait_for(
             asyncio.to_thread(
                 save_booking_to_sheets,
                 apps_script_url=config.get("apps_script_url", ""),
-                customer_name=b.get("customer_name", "-"),
-                phone=b.get("phone", "-"),
-                service_name=b.get("service_name", "-"),
-                booking_date=b.get("booking_date", "-"),
-                booking_time=b.get("booking_time", "-"),
-                note=b.get("note", "-"),
+                customer_name=booking.get("customer_name", "-"),
+                phone=booking.get("phone", "-"),
+                service_name=booking.get("service_name", "-"),
+                booking_date=booking.get("booking_date", "-"),
+                booking_time=booking.get("booking_time", "-"),
+                note=booking.get("note", "-"),
                 user_id=user_id,
                 shop_id=shop_id,
                 shop_name=shop_name,
@@ -141,7 +270,7 @@ async def _commit_booking(config: dict, session_key: tuple, user_id: str):
             timeout=BOOKING_SAVE_TIMEOUT,
         )
     except Exception as e:
-        print(f"[{shop_id}] Booking save failed or timed out: {e}")
+        print(f"[{shop_id}] Booking save failed or timed out: {e!r}")
         ok = False
 
     if not ok:
@@ -316,8 +445,9 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
         booking_rule = (
             "- หากลูกค้าต้องการจองคิว ให้สอบถาม ชื่อ, เบอร์โทร, บริการที่ต้องการ, วันที่ และเวลา ให้ครบถ้วน\n"
             "- เมื่อได้ข้อมูลครบแล้ว ให้ทวนรายละเอียดให้ลูกค้าตรวจสอบและแจ้งให้ลูกค้าพิมพ์คำว่า 'ยืนยัน'\n"
-            "- ทุกครั้งที่ทวนรายละเอียดการจองครบแล้ว ให้แนบแท็ก JSON บรรทัดล่างสุดเสมอ:\n"
-            '  [BOOKING_DRAFT:{"customer_name":"...","phone":"...","service_name":"...","booking_date":"...","booking_time":"...","note":"-"}]\n'
+            + _DATE_RULE
+            + "- ทุกครั้งที่ทวนรายละเอียดการจองครบแล้ว ให้แนบแท็ก JSON บรรทัดล่างสุดเสมอ:\n"
+            '  [BOOKING_DRAFT:{"customer_name":"...","phone":"...","service_name":"...","booking_date":"YYYY-MM-DD","booking_time":"HH:MM","note":"-"}]\n'
             "- หากลูกค้าเปลี่ยนใจหรือยกเลิกการจองคิว ให้ตอบรับอย่างสุภาพและแนบแท็ก [CANCEL_BOOKING] ไว้บรรทัดสุดท้าย"
         )
     else:
