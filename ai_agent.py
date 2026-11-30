@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 # เก็บประวัติแชท (จำ 8 ข้อความล่าสุด), คิวรอยืนยัน และ Cache ข้อมูลร้านใน RAM
 CHAT_HISTORIES = db.SqliteDict("chat_history")
 PENDING_BOOKINGS = db.SqliteDict("pending_booking")
+CUSTOMER_PROFILES = db.SqliteDict("customer_profile")
 KNOWLEDGE_CACHE: dict[str, tuple[float, str]] = {}
 CACHE_TTL_SECONDS = int(os.getenv("KNOWLEDGE_CACHE_TTL", "60"))  # seconds; 0 = always fresh
 
@@ -210,6 +211,246 @@ def _strip_draft_tag(text: str) -> str:
         out = out[:start] + out[end:]
 
 
+_WEEKDAY_PREFIX = "(?:\u0e27\u0e31\u0e19)?"
+_WEEKDAY_SUFFIX = "(?:\u0e17\u0e35\u0e48)?"
+_THAI_MONTH_ALT = "|".join(THAI_MONTHS[1:])
+_THAI_DATE_TEXT_RE = re.compile("([0-9]{1,2})\\s*(" + _THAI_MONTH_ALT + ")\\s*(?:\u0e1e.\u0e28.\\s*)?([0-9]{4})")
+_WEEKDAY_IN_TEXT_RE = re.compile(_WEEKDAY_PREFIX + "(" + "|".join(THAI_DAYS) + ")" + _WEEKDAY_SUFFIX)
+
+
+def _phone_digits(text: str) -> bool:
+    digits = re.sub(r"[^0-9]", "", (text or "").translate(_THAI_DIGIT_TABLE))
+    return re.search(r"0[0-9]{8,9}", digits) is not None
+
+
+def _date_spans(text: str):
+    spans = []
+    for match in _THAI_DATE_TEXT_RE.finditer(text or ""):
+        parsed = _recap_date(match.group(0))
+        if parsed:
+            spans.append((match.start(), match.end(), THAI_DAYS[parsed.weekday()]))
+    for match in _ISO_DATE_IN_TEXT.finditer(text or ""):
+        raw = _normalize_dashes(match.group(0)).replace("/", "-").replace(".", "-")
+        parsed = _parse_booking_date(raw)
+        if parsed:
+            spans.append((match.start(), match.end(), THAI_DAYS[parsed.weekday()]))
+    return spans
+
+
+def _fix_weekday_in_text(text: str) -> str:
+    if not text:
+        return text
+    spans = _date_spans(text)
+    if not spans:
+        return text
+    out = text
+    for start, end, correct in sorted(spans, key=lambda item: item[0], reverse=True):
+        lo = max(0, start - 40)
+        hi = min(len(out), end + 24)
+        window = out[lo:hi]
+
+        def _keep_prefix(match, correct=correct):
+            return match.group(0).replace(match.group(1), correct)
+
+        out = out[:lo] + _WEEKDAY_IN_TEXT_RE.sub(_keep_prefix, window) + out[hi:]
+    return out
+
+
+
+CUSTOMER_MEMORY_DAYS = int(os.getenv("CUSTOMER_MEMORY_DAYS", "7"))
+CUSTOMER_MEMORY_MAX_DAYS = int(os.getenv("CUSTOMER_MEMORY_MAX_DAYS", "365"))
+_MEM_HEAD = "=== \u0e02\u0e49\u0e2d\u0e21\u0e39\u0e25\u0e25\u0e39\u0e01\u0e04\u0e49\u0e32\u0e17\u0e35\u0e48\u0e08\u0e33\u0e44\u0e27\u0e49 ==="
+_MEM_NAME = "\u0e0a\u0e37\u0e48\u0e2d: "
+_MEM_PHONE = "\u0e40\u0e1a\u0e2d\u0e23\u0e4c\u0e42\u0e17\u0e23: "
+_MEM_SERVICE = "\u0e1a\u0e23\u0e34\u0e01\u0e32\u0e23\u0e25\u0e48\u0e32\u0e2a\u0e38\u0e14: "
+_MEM_LAST = "\u0e19\u0e31\u0e14\u0e25\u0e48\u0e32\u0e2a\u0e38\u0e14: "
+_MEM_RULE = "- \u0e43\u0e0a\u0e49\u0e02\u0e49\u0e2d\u0e21\u0e39\u0e25\u0e19\u0e35\u0e49\u0e17\u0e31\u0e01\u0e17\u0e32\u0e22\u0e41\u0e25\u0e30\u0e2b\u0e49\u0e32\u0e21\u0e16\u0e32\u0e21\u0e0b\u0e49\u0e33 \u0e16\u0e49\u0e32\u0e08\u0e30\u0e08\u0e2d\u0e07\u0e04\u0e34\u0e27\u0e43\u0e2b\u0e21\u0e48\u0e43\u0e2b\u0e49\u0e17\u0e27\u0e19\u0e02\u0e49\u0e2d\u0e21\u0e39\u0e25\u0e01\u0e31\u0e1a\u0e25\u0e39\u0e01\u0e04\u0e49\u0e32\u0e2d\u0e35\u0e01\u0e04\u0e23\u0e31\u0e49\u0e07\u0e01\u0e48\u0e2d\u0e19\u0e1a\u0e31\u0e19\u0e17\u0e36\u0e01"
+
+
+def _utc_stamp(delta_days: int = 0) -> str:
+    return (datetime.now(timezone.utc) + timedelta(days=delta_days)).isoformat(timespec="seconds")
+
+
+def _profile_key(shop_id: str, user_id: str) -> tuple:
+    return (shop_id, user_id)
+
+
+def _load_profile(shop_id: str, user_id: str):
+    try:
+        profile = CUSTOMER_PROFILES.get(_profile_key(shop_id, user_id))
+    except Exception as err:
+        logger.error("profile read failed: %r", err)
+        return None
+    if not isinstance(profile, dict) or not profile:
+        return None
+    if str(profile.get("expires_at") or "") < _utc_stamp():
+        return None
+    return profile
+
+
+def _remember_customer(shop_id: str, user_id: str, booking=None) -> None:
+    key = _profile_key(shop_id, user_id)
+    profile = _load_profile(shop_id, user_id) or {}
+    profile["last_seen"] = _utc_stamp()
+    if isinstance(booking, dict):
+        for src, dst in (("customer_name", "customer_name"), ("phone", "phone"), ("service_name", "service_name")):
+            value = str(booking.get(src) or "").strip()
+            if value:
+                profile[dst] = value
+    candidate = max(_utc_stamp(CUSTOMER_MEMORY_DAYS), str(profile.get("expires_at") or ""))
+    if isinstance(booking, dict):
+        parsed = _parse_booking_date(str(booking.get("booking_date") or ""))
+        if parsed:
+            profile["last_booking_date"] = parsed.isoformat()
+            booked_end = datetime(parsed.year, parsed.month, parsed.day, tzinfo=timezone.utc).isoformat(timespec="seconds")
+            candidate = max(candidate, booked_end)
+            logger.info("customer memory extended to %s for %s", parsed.isoformat(), "|".join(str(p) for p in key))
+    profile["expires_at"] = min(candidate, _utc_stamp(CUSTOMER_MEMORY_MAX_DAYS))
+    try:
+        CUSTOMER_PROFILES[key] = profile
+    except Exception as err:
+        logger.error("profile write failed: %r", err)
+
+
+def _customer_memory_note(shop_id: str, user_id: str) -> str:
+    profile = _load_profile(shop_id, user_id)
+    if not profile:
+        return ""
+    lines = [_MEM_HEAD]
+    if profile.get("customer_name"):
+        lines.append(_MEM_NAME + str(profile["customer_name"]))
+    if profile.get("phone"):
+        lines.append(_MEM_PHONE + str(profile["phone"]))
+    if profile.get("service_name"):
+        lines.append(_MEM_SERVICE + str(profile["service_name"]))
+    if profile.get("last_booking_date"):
+        lines.append(_MEM_LAST + _thai_date_display(profile["last_booking_date"]))
+    if len(lines) == 1:
+        return ""
+    lines.append(_MEM_RULE)
+    return "\n".join(lines)
+
+
+
+_RECAP_NAME = "\u0e0a\u0e37\u0e48\u0e2d"
+_RECAP_PHONE = "\u0e40\u0e1a\u0e2d\u0e23\u0e4c\u0e42\u0e17\u0e23"
+_RECAP_SERVICE = "\u0e1a\u0e23\u0e34\u0e01\u0e32\u0e23"
+_RECAP_DATE = "\u0e27\u0e31\u0e19\u0e17\u0e35\u0e48"
+_RECAP_TIME = "\u0e40\u0e27\u0e25\u0e32"
+_BE_LABEL = "\u0e1e.\u0e28."
+_CE_LABEL = "\u0e04.\u0e28."
+_THAI_MONTH_ALT = "|".join(THAI_MONTHS[1:])
+_RECAP_MONTH_RE = re.compile("([0-9]{1,2})\\s*(" + _THAI_MONTH_ALT + ")\\s*(?:\\u0e1e\\.\\u0e28\\.\\s*)?([0-9]{2,4})")
+_RECAP_ISO_RE = re.compile("([0-9]{4})[-\\u2010-\\u2015/.]([0-9]{1,2})[-\\u2010-\\u2015/.]([0-9]{1,2})")
+_RECAP_DIGITS_RE = re.compile(r"0[0-9]{8,9}")
+
+
+def _label_tail(text: str, label: str) -> str:
+    for line in (text or "").splitlines():
+        idx = line.find(label)
+        if idx >= 0:
+            return line[idx + len(label):]
+    return ""
+
+
+def _digits_only(text: str) -> str:
+    return re.sub(r"[^0-9]", "", (text or "").translate(_THAI_DIGIT_TABLE))
+
+
+def _recap_phone(*texts) -> str:
+    for text in texts:
+        for chunk in (_label_tail(text, _RECAP_PHONE), text):
+            found = _RECAP_DIGITS_RE.search(_digits_only(chunk))
+            if found:
+                return found.group(0)
+    return ""
+
+
+def _recap_service(text: str) -> str:
+    tail = _label_tail(text, _RECAP_SERVICE).strip(" \t:-\u2013\u2014")
+    return tail[:80]
+
+
+def _recap_time(*texts) -> str:
+    for text in texts:
+        for chunk in (_label_tail(text, _RECAP_TIME), text):
+            found = re.search("([0-9]{1,2})\\s*[:.]\\s*([0-9]{2})", chunk or "")
+            if found:
+                normalized = _parse_booking_time(found.group(0))
+                if normalized:
+                    return normalized
+    return ""
+
+
+def _recap_date(*texts):
+    for text in texts:
+        for chunk in (_label_tail(text, _RECAP_DATE), text):
+            cleaned = (chunk or "").replace(_BE_LABEL, " ").replace(_CE_LABEL, " ")
+            parsed = _parse_booking_date(cleaned)
+            if parsed:
+                return parsed
+            found = _RECAP_MONTH_RE.search(cleaned)
+            if found:
+                month_name = found.group(2)
+                if month_name in THAI_MONTHS:
+                    parsed = _safe_date(_fix_year(int(found.group(3))), THAI_MONTHS.index(month_name), int(found.group(1)))
+                    if parsed:
+                        return parsed
+            found = _RECAP_ISO_RE.search(cleaned)
+            if found:
+                parsed = _safe_date(_fix_year(int(found.group(1))), int(found.group(2)), int(found.group(3)))
+                if parsed:
+                    return parsed
+    return None
+
+
+def _recap_name(customer_text: str, model_text: str) -> str:
+    for text in (customer_text, model_text):
+        tail = _label_tail(text, _RECAP_NAME)
+        if not tail:
+            continue
+        tail = re.split(r"[0-9\n]", tail)[0]
+        tail = tail.strip(" \t:-\u2013\u2014")
+        tail = re.sub(r"\s+", " ", tail)
+        if len(tail) >= 2:
+            return tail[:60]
+    return ""
+
+
+def _draft_from_recap(model_text: str, customer_text: str):
+    name = _recap_name(customer_text, model_text)
+    phone = _recap_phone(model_text, customer_text)
+    parsed_date = _recap_date(model_text, customer_text)
+    booking_time = _recap_time(model_text, customer_text)
+    service = _recap_service(model_text) or "-"
+    if not name or not phone or not parsed_date or not booking_time:
+        logger.warning(
+            "recap draft incomplete name=%s phone=%s date=%s time=%s",
+            bool(name), bool(phone), bool(parsed_date), bool(booking_time),
+        )
+        return None
+    return {
+        "customer_name": name,
+        "phone": phone,
+        "service_name": service,
+        "booking_date": parsed_date.isoformat(),
+        "booking_time": booking_time,
+        "note": "-",
+    }
+
+
+def _last_user_text(session_key) -> str:
+    try:
+        history = CHAT_HISTORIES.get(session_key, [])
+    except Exception:
+        return ""
+    for entry in reversed(history or []):
+        if entry.get("role") == "user":
+            return entry.get("text") or ""
+    return ""
+
+
+
 def _last_model_text(session_key) -> str:
     try:
         history = CHAT_HISTORIES.get(session_key, [])
@@ -224,7 +465,12 @@ def _last_model_text(session_key) -> str:
 def _ensure_draft(session_key) -> bool:
     if session_key in PENDING_BOOKINGS:
         return True
-    recovered = _draft_from_text(_last_model_text(session_key))
+    model_text = _last_model_text(session_key)
+    recovered = _draft_from_text(model_text)
+    if not recovered:
+        recovered = _draft_from_recap(model_text, _last_user_text(session_key))
+        if recovered:
+            logger.warning("draft recovered from recap: %s", "|".join(str(part) for part in session_key))
     if not recovered:
         return False
     try:
@@ -427,6 +673,8 @@ async def _commit_booking(config: dict, session_key: tuple, user_id: str):
     try:
         uid, db_state = await asyncio.to_thread(db.claim_booking, shop_id, user_id, booking)
         logger.info(f"[{shop_id}] DB claim uid={uid[:8]} state={db_state}")
+        if uid:
+            _remember_customer(shop_id, user_id, booking)
     except Exception as e:
         logger.error(f"[{shop_id}] DB claim failed, falling back to sheet-only: {e!r}")
 
@@ -655,6 +903,7 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
     booking_alert_to_admin: str | None = None
     handover_alert_to_admin: str | None = None
     clean_msg = user_message.strip()
+    _remember_customer(shop_id, user_id)
 
     # =========================================================================
     # 0. FAST-PATH: customer confirmed -> commit to sheet now (await in _commit_booking)
@@ -698,8 +947,10 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
     if config.get("enable_booking") and pending_booking:
         pending_note = "\n" + (_MSG_PENDING_NOTE % {"data": json.dumps(pending_booking, ensure_ascii=False)})
 
+    customer_memory_note = _customer_memory_note(shop_id, user_id)
     system_instruction = f"""คุณคือผู้ช่วยแอดมินอัจฉริยะของ '{shop_name}'
 เวลาปัจจุบันคือ: {_get_thai_now_text()}
+{customer_memory_note}
 
 กฎการทำงาน:
 1. ตอบคำถามลูกค้าด้วยภาษาไทยที่สุภาพ เป็นกันเอง กระชับ และเข้าใจง่าย (ห้ามใช้ตัวหนา ** ในข้อความตอบกลับ)
@@ -795,6 +1046,7 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
         try:
             PENDING_BOOKINGS[session_key] = draft
             logger.info(f"[{shop_id}] draft stored key={PENDING_BOOKINGS._encode(session_key)}")
+            _remember_customer(shop_id, user_id, draft)
         except Exception as store_err:
             logger.error(f"[{shop_id}] draft store FAILED: {store_err!r}")
     elif "BOOKING_DRAFT" in raw_text:
@@ -816,13 +1068,13 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
     if (
         config.get("enable_booking")
         and not has_booking_action
-        and _PHONE_LIKE.search(raw_text)
+        and _phone_digits(raw_text)
     ):
         logger.warning(
             f"[{shop_id}] AI reply looks like a booking summary but no tag was attached. RAW TAIL={raw_text[-320:]!r}"
         )
 
-    raw_text = _thai_dates_in_text(raw_text.replace("**", "").strip())
+    raw_text = _fix_weekday_in_text(_thai_dates_in_text(raw_text.replace("**", "").strip()))
 
     if confirm_requested:
         commit_reply, commit_alert = await _commit_booking(config, session_key, user_id)

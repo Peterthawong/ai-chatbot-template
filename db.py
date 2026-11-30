@@ -271,4 +271,23 @@ def prune_state(chat_days: int = 30, pending_days: int = 7) -> int:
                 (namespace, cutoff),
             )
             removed += cur.rowcount or 0
+        stale_keys = []
+        for row in conn.execute(
+            "SELECT key, value FROM kv_state WHERE namespace = 'customer_profile'"
+        ).fetchall():
+            try:
+                payload = json.loads(row["value"])
+            except Exception:
+                stale_keys.append(row["key"])
+                continue
+            expires_at = str(payload.get("expires_at") or "")
+            if not expires_at or expires_at < now.isoformat(timespec="seconds"):
+                stale_keys.append(row["key"])
+        for key in stale_keys:
+            conn.execute(
+                "DELETE FROM kv_state WHERE namespace = 'customer_profile' AND key = ?",
+                (key,),
+            )
+            removed += 1
+
     return removed
