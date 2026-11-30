@@ -8,3 +8,6 @@ ENV/
 .DS_Store
 *.log
 logs/
+
+*.db
+bookings.db*
