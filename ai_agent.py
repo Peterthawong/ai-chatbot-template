@@ -93,6 +93,150 @@ _DATE_RULE = (
     "- หากลูกค้าพิมพ์วันแบบสัมพัทธ์ (เช่น พรุ่งนี้ มะรืนนี้ เสาร์หน้า อาทิตย์นี้) ให้คำนวณเป็นวันที่จริงจากเวลาปัจจุบันก่อน แล้วจึงใส่ในแท็ก\n"
 )
 
+_DATE_RULE = _DATE_RULE + (
+    "\u0e2b\u0e49\u0e32\u0e21\u0e1e\u0e34\u0e21\u0e1e\u0e4c\u0e27\u0e31\u0e19\u0e17\u0e35\u0e48\u0e41\u0e1a\u0e1a \u0e04.\u0e28. \u0e40\u0e0a\u0e48\u0e19 2026-12-05 \u0e43\u0e19\u0e02\u0e49\u0e2d\u0e04\u0e27\u0e32\u0e21\u0e17\u0e35\u0e48\u0e25\u0e39\u0e01\u0e04\u0e49\u0e32\u0e2d\u0e48\u0e32\u0e19 \u0e43\u0e2b\u0e49\u0e43\u0e0a\u0e49\u0e20\u0e32\u0e29\u0e32\u0e44\u0e17\u0e22\u0e41\u0e1a\u0e1a \u0e1e.\u0e28. \u0e40\u0e0a\u0e48\u0e19 5 \u0e18\u0e31\u0e19\u0e27\u0e32\u0e04\u0e21 \u0e1e.\u0e28. 2569 \u0e40\u0e2a\u0e21\u0e2d (\u0e43\u0e19\u0e41\u0e17\u0e47\u0e01\u0e22\u0e31\u0e07\u0e43\u0e0a\u0e49 YYYY-MM-DD \u0e04.\u0e28. \u0e15\u0e32\u0e21\u0e40\u0e14\u0e34\u0e21)\n"
+    "\u0e40\u0e21\u0e37\u0e48\u0e2d\u0e17\u0e27\u0e19\u0e19\u0e31\u0e14 \u0e43\u0e2b\u0e49\u0e23\u0e30\u0e1a\u0e38\u0e27\u0e31\u0e19\u0e43\u0e19\u0e2a\u0e31\u0e1b\u0e14\u0e32\u0e2b\u0e4c\u0e14\u0e49\u0e27\u0e22 \u0e40\u0e0a\u0e48\u0e19 \u0e27\u0e31\u0e19\u0e40\u0e2a\u0e32\u0e23\u0e4c\u0e17\u0e35\u0e48 5 \u0e18\u0e31\u0e19\u0e27\u0e32\u0e04\u0e21 \u0e1e.\u0e28. 2569 \u0e41\u0e25\u0e30\u0e15\u0e49\u0e2d\u0e07\u0e15\u0e23\u0e07\u0e01\u0e31\u0e1a\u0e27\u0e31\u0e19\u0e17\u0e35\u0e48\u0e25\u0e39\u0e01\u0e04\u0e49\u0e32\u0e1e\u0e34\u0e21\u0e1e\u0e4c\u0e21\u0e32\u0e17\u0e38\u0e01\u0e04\u0e23\u0e31\u0e49\u0e07 \u0e16\u0e49\u0e32\u0e44\u0e21\u0e48\u0e41\u0e19\u0e48\u0e43\u0e08\u0e43\u0e2b\u0e49\u0e16\u0e32\u0e21\u0e22\u0e37\u0e19\u0e22\u0e31\u0e19\u0e01\u0e48\u0e2d\u0e19\n"
+)
+
+_THAI_DATE_DISPLAY = "%d %s \u0e1e.\u0e28. %d"
+_DASH_CHARS = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212"
+_DASH_TABLE = {ord(_ch): "-" for _ch in _DASH_CHARS}
+_ISO_DATE_IN_TEXT = re.compile("[0-9]{4}[" + _DASH_CHARS + r"\-/.]{1}[0-9]{1,2}[" + _DASH_CHARS + r"\-/.]{1}[0-9]{1,2}")
+_PHONE_LIKE = re.compile(r"0\d[^0-9]{0,2}\d{3}[^0-9]{0,2}\d{3,4}")
+
+
+def _normalize_dashes(text: str) -> str:
+    return (text or "").translate(_DASH_TABLE)
+
+
+def _thai_date_display(value) -> str:
+    if not value:
+        return "-"
+    if hasattr(value, "year") and hasattr(value, "month") and hasattr(value, "day"):
+        parsed = value
+    else:
+        parsed = _parse_booking_date(str(value))
+    if not parsed:
+        return str(value)
+    return _THAI_DATE_DISPLAY % (parsed.day, THAI_MONTHS[parsed.month], parsed.year + 543)
+
+
+def _thai_dates_in_text(text: str) -> str:
+    if not text:
+        return text
+
+    def _repl(match):
+        raw = _normalize_dashes(match.group(0)).replace("/", "-").replace(".", "-")
+        parsed = _parse_booking_date(raw)
+        return _thai_date_display(parsed) if parsed else match.group(0)
+
+    return _ISO_DATE_IN_TEXT.sub(_repl, text)
+
+
+def _extract_draft_json(text: str):
+    if not text:
+        return None
+    idx = text.find("BOOKING_DRAFT")
+    if idx < 0:
+        return None
+    start = text.find("{", idx)
+    if start < 0:
+        return None
+    depth = 0
+    in_str = False
+    escaped = False
+    for pos in range(start, len(text)):
+        ch = text[pos]
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start:pos + 1]
+    return None
+
+
+def _draft_from_text(text: str):
+    raw = _extract_draft_json(text)
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except Exception:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _find_tag_span(text: str, idx: int):
+    open_at = text.rfind("[", 0, idx)
+    if open_at < 0:
+        return None
+    json_text = _extract_draft_json(text)
+    if json_text:
+        brace_at = text.find(json_text, idx)
+        if brace_at >= 0:
+            pos = brace_at + len(json_text)
+            while pos < len(text) and text[pos] in " \t\r\n":
+                pos += 1
+            if pos < len(text) and text[pos] == "]":
+                return open_at, pos + 1
+            return open_at, pos
+    close_at = text.find("]", idx)
+    if close_at >= 0:
+        return open_at, close_at + 1
+    return open_at, len(text)
+
+
+def _strip_draft_tag(text: str) -> str:
+    out = text or ""
+    while True:
+        idx = out.find("BOOKING_DRAFT")
+        if idx < 0:
+            return out
+        span = _find_tag_span(out, idx)
+        if span is None:
+            return out.replace("BOOKING_DRAFT", "")
+        start, end = span
+        out = out[:start] + out[end:]
+
+
+def _last_model_text(session_key) -> str:
+    try:
+        history = CHAT_HISTORIES.get(session_key, [])
+    except Exception:
+        return ""
+    for entry in reversed(history or []):
+        if entry.get("role") == "model":
+            return entry.get("text") or ""
+    return ""
+
+
+def _ensure_draft(session_key) -> bool:
+    if session_key in PENDING_BOOKINGS:
+        return True
+    recovered = _draft_from_text(_last_model_text(session_key))
+    if not recovered:
+        return False
+    try:
+        PENDING_BOOKINGS[session_key] = recovered
+    except Exception as store_err:
+        logger.error("draft recovery store failed: %r", store_err)
+        return False
+    logger.warning("draft recovered from previous reply: %s", "|".join(str(part) for part in session_key))
+    return True
+
+
+
 _THAI_DIGIT_TABLE = str.maketrans("๐๑๒๓๔๕๖๗๘๙", "0123456789")
 
 _THAI_MONTH_LOOKUP = {}
@@ -128,7 +272,7 @@ def _safe_date(year: int, month: int, day: int):
 
 
 def _parse_booking_date(raw_value: str):
-    s = (raw_value or "").translate(_THAI_DIGIT_TABLE).strip()
+    s = _normalize_dashes((raw_value or "").translate(_THAI_DIGIT_TABLE)).strip()
     if not s:
         return None
     s = re.sub(r"\s+", " ", s)
@@ -230,7 +374,7 @@ def _booking_summary(b: dict) -> str:
         "name": b.get("customer_name", "-"),
         "phone": b.get("phone", "-"),
         "service": b.get("service_name", "-"),
-        "date": b.get("booking_date", "-"),
+        "date": _thai_date_display(b.get("booking_date", "-")),
         "time": b.get("booking_time", "-"),
         "note": b.get("note", "-"),
     }
@@ -516,14 +660,14 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
     # 0. FAST-PATH: customer confirmed -> commit to sheet now (await in _commit_booking)
     # =========================================================================
     if config.get("enable_booking") and config.get("apps_script_url"):
-        if _looks_like_confirm(clean_msg) and session_key in PENDING_BOOKINGS:
+        if _looks_like_confirm(clean_msg) and _ensure_draft(session_key):
             reply_text, booking_alert_to_admin = await _commit_booking(config, session_key, user_id)
             logger.info(f"[{shop_id}] Fast-path booking handled in {time.time() - t0:.2f}s")
             return reply_text, booking_alert_to_admin, None
 
     # 1. ดึงข้อมูลความรู้ของร้านจาก RAM Cache
     if config.get("enable_booking") and _explicit_confirm_without_draft(clean_msg, session_key):
-        logger.warning(f"[{shop_id}] confirm without draft - asking customer to restate details")
+        logger.error(f"[{shop_id}] confirm without draft and none recoverable. LAST MODEL={_last_model_text(session_key)[-320:]!r}")
         return _MSG_NO_DRAFT, None, None
 
     knowledge_parts = []
@@ -645,14 +789,17 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
         has_booking_action = True
         raw_text = re.sub(r"\[BOOKING_CONFIRM\]", "", raw_text, flags=re.IGNORECASE).strip()
 
-    draft_match = re.search(r"\[BOOKING_DRAFT:\s*(\{.*?\})\s*\]", raw_text, re.DOTALL)
-    if draft_match:
+    draft = _draft_from_text(raw_text)
+    if draft is not None:
         has_booking_action = True
         try:
-            PENDING_BOOKINGS[session_key] = json.loads(draft_match.group(1))
-        except Exception as parse_err:
-            logger.warning(f"[{shop_id}] JSON parse error: {parse_err}")
-    raw_text = re.sub(r"\[BOOKING_DRAFT:.*?\]", "", raw_text, flags=re.DOTALL).strip()
+            PENDING_BOOKINGS[session_key] = draft
+            logger.info(f"[{shop_id}] draft stored key={PENDING_BOOKINGS._encode(session_key)}")
+        except Exception as store_err:
+            logger.error(f"[{shop_id}] draft store FAILED: {store_err!r}")
+    elif "BOOKING_DRAFT" in raw_text:
+        logger.error(f"[{shop_id}] BOOKING_DRAFT tag unreadable RAW TAIL={raw_text[-320:]!r}")
+    raw_text = _strip_draft_tag(raw_text).strip()
 
     handover_match = re.search(r"\[HANDOVER:(.*?)\]", raw_text, re.DOTALL)
     if handover_match and not has_booking_action:
@@ -669,13 +816,13 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
     if (
         config.get("enable_booking")
         and not has_booking_action
-        and re.search(r"0\d[\s\-]?\d{3}[\s\-]?\d{3,4}", raw_text)
+        and _PHONE_LIKE.search(raw_text)
     ):
         logger.warning(
             f"[{shop_id}] AI reply looks like a booking summary but no tag was attached. RAW TAIL={raw_text[-320:]!r}"
         )
 
-    raw_text = raw_text.replace("**", "").strip()
+    raw_text = _thai_dates_in_text(raw_text.replace("**", "").strip())
 
     if confirm_requested:
         commit_reply, commit_alert = await _commit_booking(config, session_key, user_id)
