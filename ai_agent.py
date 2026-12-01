@@ -477,10 +477,10 @@ def _ensure_draft(session_key) -> bool:
         return True
     model_text = _last_model_text(session_key)
     recovered = _draft_from_text(model_text)
+    recovered_from = "tag"
     if not recovered:
+        recovered_from = "recap"
         recovered = _draft_from_recap(model_text, _recent_user_text(session_key))
-        if recovered:
-            logger.warning("draft recovered from recap: %s", "|".join(str(part) for part in session_key))
     if not recovered:
         return False
     try:
@@ -488,7 +488,7 @@ def _ensure_draft(session_key) -> bool:
     except Exception as store_err:
         logger.error("draft recovery store failed: %r", store_err)
         return False
-    logger.warning("draft recovered from previous reply: %s", "|".join(str(part) for part in session_key))
+    logger.warning("draft recovered source=%s: %s", recovered_from, "|".join(str(part) for part in session_key))
     return True
 
 
