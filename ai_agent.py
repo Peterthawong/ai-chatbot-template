@@ -439,6 +439,16 @@ def _draft_from_recap(model_text: str, customer_text: str):
     }
 
 
+def _recent_user_text(session_key) -> str:
+    try:
+        history = CHAT_HISTORIES.get(session_key, [])
+    except Exception:
+        return ""
+    parts = [entry.get("text") or "" for entry in (history or []) if entry.get("role") == "user"]
+    return "\n".join(reversed(parts))
+
+
+
 def _last_user_text(session_key) -> str:
     try:
         history = CHAT_HISTORIES.get(session_key, [])
@@ -468,7 +478,7 @@ def _ensure_draft(session_key) -> bool:
     model_text = _last_model_text(session_key)
     recovered = _draft_from_text(model_text)
     if not recovered:
-        recovered = _draft_from_recap(model_text, _last_user_text(session_key))
+        recovered = _draft_from_recap(model_text, _recent_user_text(session_key))
         if recovered:
             logger.warning("draft recovered from recap: %s", "|".join(str(part) for part in session_key))
     if not recovered:
