@@ -601,6 +601,88 @@ _PARTICLES = 'ครับ|ค่ะ|คะ|นะ|จ้า|จ้ะ|เนอ
 _NON_THAI = re.compile("[^0-9a-zA-Z" + chr(0x0E00) + "-" + chr(0x0E7F) + "]+")
 
 
+
+# ==== FB-04 / FB-07 reply guard (output side only, prompt untouched) ====
+GUARD_KIND_PRICE = "price"
+GUARD_KIND_MEDICAL = "medical"
+
+_PRICE_TOKEN_PATTERNS = (
+    re.compile("[0-9][0-9,.]*บาท"),
+    re.compile("[0-9][0-9,.]*%"),
+)
+_PRICE_TOKENS = (
+    "ฟรี",
+    "โปรโมชั่น",
+    "โปรโมชัน",
+    "ส่วนลด",
+    "ลดราคา",
+    "ราคาพิเศษ",
+    "ราคาเริ่มต้น",
+    "เริ่มต้นที่",
+    "มัดจำ",
+    "ราคาโปร",
+    "ถูกกว่า",
+)
+_MEDICAL_TOKENS = (
+    "วินิจฉัย",
+    "ผลข้างเคียง",
+    "จ่ายยา",
+    "กินยา",
+    "ทานยา",
+    "ขนาดยา",
+    "หยุดยา",
+    "ยาปฏิชีวนะ",
+    "ยาแก้อักเสบ",
+    "หายขาด",
+    "น่าจะเป็นโรค",
+    "คุณเป็นโรค",
+    "ไม่ต้องพบแพทย์",
+    "ไม่ต้องไปหาหมอ",
+)
+
+_MSG_PRICE_GUARD_CUSTOMER = "ขออภัยค่ะ เรื่องค่าใช้จ่ายและโปรโมชัน ขอให้แอดมินยืนยันราคาจริงให้อีกครั้งนะคะ รบกวนรอสักครู่ เดี๋ยวทีมงานติดต่อกลับไปค่ะ"
+_MSG_MEDICAL_GUARD_CUSTOMER = "ขออภัยค่ะ เรื่องการวินิจฉัยโรคและการใช้ยา ทางร้านให้คุณหมอเป็นผู้ประเมินโดยตรงนะคะ รบกวนรอสักครู่ เดี๋ยวทีมงานติดต่อกลับไปค่ะ"
+_MSG_GUARD_ADMIN = "⚠️ ข้อความตอบลูกค้าถูกดักไว้ก่อนส่ง [%(shop)s]\nลูกค้า: %(user)s\nประเภท: %(kind)s (mode=%(mode)s)\nข้อความเดิม: %(original)s"
+
+
+def _guard_mode(name: str, default: str) -> str:
+    return (os.getenv(name, default) or default).strip().lower()
+
+
+def _guard_price_hit(compact: str) -> bool:
+    if any(tok in compact for tok in _PRICE_TOKENS):
+        return True
+    return any(pat.search(compact) for pat in _PRICE_TOKEN_PATTERNS)
+
+
+def _guard_medical_hit(compact: str) -> bool:
+    return any(tok in compact for tok in _MEDICAL_TOKENS)
+
+
+def _guard_risky_reply(text: str) -> tuple:
+    """FB-04 (price) / FB-07 (medical) guard. Output side only, no prompt change.
+
+    Returns (text_out, kind, mode). kind == "" means nothing tripped.
+    Modes come from env: off | warn | block. Unknown value = warn.
+    """
+    if not text:
+        return text, "", ""
+    compact = "".join(text.split()).lower()
+    medical_mode = _guard_mode("MEDICAL_GUARD_MODE", "block")
+    if medical_mode != "off" and _guard_medical_hit(compact):
+        if medical_mode == "block":
+            return _MSG_MEDICAL_GUARD_CUSTOMER, GUARD_KIND_MEDICAL, medical_mode
+        return text, GUARD_KIND_MEDICAL, medical_mode
+    price_mode = _guard_mode("PRICE_GUARD_MODE", "warn")
+    if price_mode != "off" and _guard_price_hit(compact):
+        if price_mode == "block":
+            return _MSG_PRICE_GUARD_CUSTOMER, GUARD_KIND_PRICE, price_mode
+        return text, GUARD_KIND_PRICE, price_mode
+    return text, "", ""
+
+
+
+
 def _normalize_thai(text: str) -> str:
     t = _NON_THAI.sub("", (text or "").lower())
     for particle in _PARTICLES:
@@ -1091,5 +1173,24 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
         logger.info(f"[{shop_id}] AI-path booking commit in {time.time() - t0:.2f}s")
         return commit_reply, commit_alert, None
 
+    if raw_text and not has_booking_action:
+        _guarded_text, _guard_kind, _guard_mode = _guard_risky_reply(raw_text)
+        if _guard_kind:
+            logger.warning(
+                f"[{shop_id}] reply guard tripped kind={_guard_kind} mode={_guard_mode} RAW TAIL={raw_text[-320:]!r}"
+            )
+            _guard_alert = _MSG_GUARD_ADMIN % {
+                "shop": shop_name,
+                "user": user_id,
+                "kind": _guard_kind,
+                "mode": _guard_mode,
+                "original": " ".join(raw_text.split())[:300],
+            }
+            handover_alert_to_admin = (
+                _guard_alert
+                if not handover_alert_to_admin
+                else _guard_alert + " / " + handover_alert_to_admin
+            )
+            raw_text = _guarded_text
     reply_text = raw_text if raw_text else "ขออภัยค่ะ ระบบไม่สามารถประมวลผลคำตอบได้ในขณะนี้"
     return reply_text, booking_alert_to_admin, handover_alert_to_admin
