@@ -469,6 +469,9 @@ async def line_webhook(shop_id: str, request: Request):
                     f"ข้อความล่าสุด: \"{user_text}\"\n"
                     f"กรุณาเข้าตอบแชตลูกค้าใน LINE OA ครับ"
                 )
+                _alert_detail = str(handover_alert or "").strip()
+                if _alert_detail:
+                    handover_msg = handover_msg + "\n\n" + _alert_detail
                 for admin_id in config["admin_ids"]:
                     try:
                         await line_bot_api.push_message(
