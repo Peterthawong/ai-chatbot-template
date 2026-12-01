@@ -85,6 +85,8 @@ BOOKING_DATE_GUARD = _env_bool("BOOKING_DATE_GUARD", True)
 BOOKING_MAX_DAYS_AHEAD = int(os.getenv("BOOKING_MAX_DAYS_AHEAD", "365"))
 
 _MSG_BAD_DATE_CUSTOMER = "ขออภัยค่ะ ระบบอ่านวันที่ที่แจ้งได้เป็น \"%(date)s\" ซึ่งไม่ถูกต้องหรือเป็นวันที่ผ่านมาแล้ว 🙏\nวันนี้คือ %(today)s กรุณาแจ้งวันที่ต้องการจองใหม่ แล้วพิมพ์ \"ยืนยัน\" อีกครั้งนะคะ"
+_MSG_BAD_DATE_FAR = 'ขออภัยค่ะ ระบบรับจองล่วงหน้าได้ไม่เกิน 1 ปี จึงยังรับวันที่ %(date)s ไม่ได้ 🙏\nวันนี้คือ %(today)s กรุณาเลือกวันที่ใกล้กว่านี้ แล้วพิมพ์ "ยืนยัน" อีกครั้งนะคะ'
+_MSG_BAD_DATE_UNREADABLE = 'ขออภัยค่ะ ระบบอ่านวันที่ "%(date)s" ไม่ออก 🙏\nวันนี้คือ %(today)s กรุณาแจ้งเป็น วัน เดือน ปี เช่น 5 ธันวาคม 2569 แล้วพิมพ์ "ยืนยัน" อีกครั้งนะคะ'
 _MSG_BAD_DATE_ADMIN = "⚠️ ไม่ได้บันทึกคิว เพราะวันที่ไม่ผ่านการตรวจสอบ [%(shop)s]\n%(summary)s\nวันที่ที่ได้รับ: %(date)s\nกรุณาติดต่อลูกค้าเพื่อยืนยันวันนัดด้วยครับ"
 
 _DATE_RULE = (
@@ -575,7 +577,7 @@ _THAI_MONTH_LOOKUP.update({
 def _thai_date_text(value) -> str:
     if not value:
         return "-"
-    return "%d %s %d" % (value.day, THAI_MONTHS[value.month], value.year + 543)
+    return "%d %s พ.ศ. %d" % (value.day, THAI_MONTHS[value.month], value.year + 543)
 
 
 def _fix_year(year: int) -> int:
@@ -810,9 +812,15 @@ async def _commit_booking(config: dict, session_key: tuple, user_id: str):
             _cleared = dict(PENDING_BOOKINGS.get(session_key) or {})
             _cleared["booking_date"] = ""
             PENDING_BOOKINGS[session_key] = _cleared
+            if parsed_date is None:
+                _bad_msg = _MSG_BAD_DATE_UNREADABLE
+            elif parsed_date < today:
+                _bad_msg = _MSG_BAD_DATE_CUSTOMER
+            else:
+                _bad_msg = _MSG_BAD_DATE_FAR
             shown_date = _thai_date_text(parsed_date) if parsed_date else (raw_date or "-")
             logger.info(f"[{shop_id}] Bad-date reply shows {shown_date!r} vs today {_thai_date_text(today)!r}")
-            return _MSG_BAD_DATE_CUSTOMER % {"date": shown_date, "today": _thai_date_text(today)}, (
+            return _bad_msg % {"date": shown_date, "today": _thai_date_text(today)}, (
                 _MSG_BAD_DATE_ADMIN
                 % {"shop": shop_name, "summary": _booking_summary(booking), "date": raw_date or "-"}
             )
