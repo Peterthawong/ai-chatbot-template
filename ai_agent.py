@@ -237,6 +237,72 @@ def _date_spans(text: str):
     return spans
 
 
+_RELATIVE_DAY_WORDS = (
+    ("มะรืนนี้", 2),
+    ("มะรืน", 2),
+    ("พรุ่งนี้", 1),
+    ("วันนี้", 0),
+    ("เมื่อวานนี้", -1),
+    ("เมื่อวาน", -1),
+)
+_RELATIVE_DAY_GAP_MAX = 12
+
+
+def _date_spans_with_dates(text: str):
+    spans = []
+    for match in _THAI_DATE_TEXT_RE.finditer(text or ""):
+        parsed = _recap_date(match.group(0))
+        if parsed:
+            spans.append((match.start(), match.end(), parsed))
+    for match in _ISO_DATE_IN_TEXT.finditer(text or ""):
+        raw = _normalize_dashes(match.group(0)).replace("/", "-").replace(".", "-")
+        parsed = _parse_booking_date(raw)
+        if parsed:
+            spans.append((match.start(), match.end(), parsed))
+    return sorted(spans, key=lambda item: item[0])
+
+
+def _fix_relative_day_in_text(text: str) -> tuple:
+    """Make today/tomorrow/day-after agree with THAI_TZ.
+
+    The model has no clock of its own. When a reply puts a date right after a
+    relative day word, that date has to be the real one, so recompute it here
+    instead of trusting the reply. Returns (new_text, fixes).
+    """
+    if not text:
+        return text, []
+    today = datetime.now(THAI_TZ).date()
+    fixes = []
+    out = text
+    for word, offset in _RELATIVE_DAY_WORDS:
+        expected = today + timedelta(days=offset)
+        search_from = 0
+        while True:
+            idx = out.find(word, search_from)
+            if idx < 0:
+                break
+            word_end = idx + len(word)
+            search_from = word_end
+            hit = None
+            for start, end, parsed in _date_spans_with_dates(out):
+                if start < word_end:
+                    continue
+                gap = out[word_end:start]
+                if not re.search(r"[0-9]", gap) and len(gap) <= _RELATIVE_DAY_GAP_MAX:
+                    hit = (start, end, parsed)
+                break
+            if not hit:
+                continue
+            start, end, parsed = hit
+            if parsed == expected:
+                continue
+            replacement = _thai_date_display(expected)
+            fixes.append((word, parsed.isoformat(), expected.isoformat()))
+            out = out[:start] + replacement + out[end:]
+            search_from = start + len(replacement)
+    return out, fixes
+
+
 def _fix_weekday_in_text(text: str) -> str:
     if not text:
         return text
@@ -1042,6 +1108,8 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
     customer_memory_note = _customer_memory_note(shop_id, user_id)
     system_instruction = f"""คุณคือผู้ช่วยแอดมินอัจฉริยะของ '{shop_name}'
 เวลาปัจจุบันคือ: {_get_thai_now_text()}
+- บรรทัดเวลาปัจจุบันนี้คือแหล่งความจริงเดียวเรื่องวันที่: ก่อนตอบ ถ้าจะเอ่ยวัน เดือน ปี หรือวันในสัปดาห์ ให้อ่านจากบรรทัดนี้ ห้ามเดาจากความจำ
+- ถ้าเอ่ย "วันนี้" "พรุ่งนี้" หรือ "มะรืนนี้" ต้องคำนวณวันที่จริงจากเวลาปัจจุบันก่อน แล้วเขียนวันที่จริงกำกับเสมอ
 {customer_memory_note}
 
 กฎการทำงาน:
@@ -1167,6 +1235,12 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
         )
 
     raw_text = _fix_weekday_in_text(_thai_dates_in_text(raw_text.replace("**", "").strip()))
+    _before_day_fix = raw_text
+    raw_text, day_fixes = _fix_relative_day_in_text(raw_text)
+    if day_fixes:
+        logger.warning(
+            f"[{shop_id}] relative day corrected {day_fixes} ORIGINAL TAIL={_before_day_fix[-320:]!r}"
+        )
 
     if confirm_requested:
         commit_reply, commit_alert = await _commit_booking(config, session_key, user_id)
