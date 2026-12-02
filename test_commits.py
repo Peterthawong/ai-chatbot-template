@@ -96,6 +96,78 @@ with db._connect() as conn:
 rows = query("SELECT COUNT(*) AS n FROM v_appointment_current_state WHERE appointment_id='sT'")
 check("same-timestamp stream one row", rows[0]["n"] == 1, rows[0]["n"])
 
+# --- shadow commits (SHADOW_COMMITS=1) --------------------------------------
+import asyncio
+from datetime import datetime, timedelta
+from unittest.mock import patch
+
+import ai_agent as A
+
+SHOP = "shadowshop"
+KEY1 = (SHOP, "U_SHADOW1")
+KEY2 = (SHOP, "U_SHADOW2")
+SHADOW_DATE = (datetime.now(A.THAI_TZ).date() + timedelta(days=30)).isoformat()
+SHADOW_CFG = {
+    "shop_id": SHOP,
+    "shop_name": "ShadowShop",
+    "apps_script_url": "https://example.invalid/exec",
+}
+
+
+def shadow_draft(time="09:30"):
+    return {
+        "customer_name": "Shadow",
+        "phone": "0899999999",
+        "service_name": "Cleaning",
+        "booking_date": SHADOW_DATE,
+        "booking_time": time,
+        "note": "-",
+    }
+
+
+def run_commit(key, user, sheet_ok):
+    with patch.object(A, "save_booking_to_sheets", return_value=sheet_ok) as m:
+        reply = asyncio.run(A._commit_booking(SHADOW_CFG, key, user))
+    return reply, m
+
+
+os.environ["SHADOW_COMMITS"] = "1"
+A.PENDING_BOOKINGS.clear()
+
+# case 1: first attempt dies at the sheet, second attempt comes back as retry
+A.PENDING_BOOKINGS[KEY1] = shadow_draft()
+run_commit(KEY1, "U_SHADOW1", False)
+A.PENDING_BOOKINGS[KEY1] = shadow_draft()
+run_commit(KEY1, "U_SHADOW1", True)
+stream1 = db.stream_id_for(SHOP, "U_SHADOW1")
+count1 = db.commit_count(stream1)
+check("shadow: reschedule keeps one stream", count1 == 2, count1)
+actions1 = [r["action"] for r in query(
+    "SELECT action FROM appointment_commits WHERE stream_id = ? ORDER BY rowid", (stream1,)
+)]
+check("shadow: actions CREATE then RESCHEDULE", actions1 == ["CREATE", "RESCHEDULE"], actions1)
+
+# case 2: the slot is already taken -> ledger row, no booking row, no sheet row
+occupied = db.claim_booking(SHOP, "U_OTHER", shadow_draft(time="11:00"))
+check("shadow: slot pre-booked", occupied[1] == "new", occupied[1])
+A.PENDING_BOOKINGS[KEY2] = shadow_draft(time="11:00")
+reply2, m3 = run_commit(KEY2, "U_SHADOW2", True)
+stream2 = db.stream_id_for(SHOP, "U_SHADOW2")
+rows2 = query("SELECT action FROM appointment_commits WHERE stream_id = ?", (stream2,))
+check("shadow: slot_taken wrote one commit", len(rows2) == 1, len(rows2))
+check("shadow: slot_taken action", bool(rows2) and rows2[0]["action"] == "SHADOW_VALIDATION", rows2)
+check("shadow: slot_taken no sheet row", m3.call_count == 0, m3.call_count)
+check(
+    "shadow: slot_taken reply unchanged",
+    reply2[0].startswith(A._MSG_SLOT_TAKEN_CUSTOMER.split("%")[0].strip()[:12]),
+    reply2[0][:40],
+)
+booked2 = query("SELECT COUNT(*) AS n FROM bookings WHERE user_id = ?", ("U_SHADOW2",))
+check("shadow: slot_taken booked no row", booked2[0]["n"] == 0, booked2[0]["n"])
+
+os.environ["SHADOW_COMMITS"] = "0"
+A.PENDING_BOOKINGS.clear()
+
 os.unlink(path)
 print("")
 print("FAILED:", bad)

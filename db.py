@@ -480,3 +480,22 @@ def commit_count(stream_id: str = "") -> int:
         else:
             row = conn.execute("SELECT COUNT(*) AS n FROM appointment_commits").fetchone()
         return int(row["n"])
+
+
+
+_APPOINTMENT_STREAM = SqliteDict("appointment_stream")
+
+
+def stream_id_for(shop_id: str, user_id: str) -> str:
+    """Return the ledger stream_id for one (shop, user) pair.
+
+    Sprint 1 rule: a customer has at most one active stream, so a reschedule
+    keeps lineage even though booking_uid changes (uid hashes date and time).
+    """
+    key = (str(shop_id).lower(), str(user_id))
+    existing = _APPOINTMENT_STREAM.get(key)
+    if existing:
+        return str(existing)
+    stream_id = uuid.uuid4().hex
+    _APPOINTMENT_STREAM[key] = stream_id
+    return stream_id

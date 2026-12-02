@@ -724,6 +724,53 @@ def _guard_mode(name: str, default: str) -> str:
     return (os.getenv(name, default) or default).strip().lower()
 
 
+_SHADOW_ACTION_BY_STATE = {
+    "new": "CREATE",
+    "retry": "RESCHEDULE",
+    "slot_taken": "SHADOW_VALIDATION",
+}
+_SHADOW_COMMITS_COUNTER = {"ok": 0, "error": 0}
+
+
+def _shadow_commits_enabled() -> bool:
+    """SHADOW_COMMITS is read on every call, never at import (same as _guard_mode)."""
+    return (os.getenv("SHADOW_COMMITS", "0") or "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _shadow_commit_row(shop_id, user_id, uid, db_state, booking):
+    """Append one shadow ledger row. Returns (commit_id, state) or None.
+
+    Ledger only: never touches the bookings row or the sheet, so the customer
+    reply is unchanged even when SHADOW_COMMITS is on.
+    """
+    action = _SHADOW_ACTION_BY_STATE.get(str(db_state))
+    if not action or not uid:
+        return None
+    new_state = {
+        "booking_uid": str(uid),
+        "db_state": str(db_state),
+        "customer_name": str(booking.get("customer_name", "-")),
+        "phone": str(booking.get("phone", "-")),
+        "service_name": str(booking.get("service_name", "-")),
+        "booking_date": str(booking.get("booking_date", "-")),
+        "booking_time": str(booking.get("booking_time", "-")),
+    }
+    return db.append_commit(
+        db.stream_id_for(shop_id, user_id),
+        actor_type="ai",
+        actor_id=str(user_id),
+        action=action,
+        new_state=new_state,
+        intent_payload={"db_state": str(db_state), "booking_uid": str(uid)},
+        rag_source_ids=[],
+    )
+
+
 def _guard_price_hit(compact: str) -> bool:
     if any(tok in compact for tok in _PRICE_TOKENS):
         return True
@@ -851,6 +898,20 @@ async def _commit_booking(config: dict, session_key: tuple, user_id: str):
             _remember_customer(shop_id, user_id, booking)
     except Exception as e:
         logger.error(f"[{shop_id}] DB claim failed, falling back to sheet-only: {e!r}")
+
+    _shadow_on = _shadow_commits_enabled()
+    logger.info(f"[{shop_id}] shadow commits enabled={int(_shadow_on)} (env SHADOW_COMMITS)")
+    if _shadow_on:
+        try:
+            _shadow_res = await asyncio.to_thread(
+                _shadow_commit_row, shop_id, user_id, uid, db_state, booking
+            )
+            if _shadow_res is not None:
+                _SHADOW_COMMITS_COUNTER["ok"] += 1
+                logger.info(f"[{shop_id}] shadow commit state={db_state} result={_shadow_res[1]}")
+        except Exception as e:
+            _SHADOW_COMMITS_COUNTER["error"] += 1
+            logger.error(f"[{shop_id}] shadow commit failed state={db_state}: {e!r}")
 
     if db_state == "duplicate_synced":
         PENDING_BOOKINGS.pop(session_key, None)
