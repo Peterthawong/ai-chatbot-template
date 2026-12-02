@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import sqlite3
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -50,6 +51,71 @@ CREATE TABLE IF NOT EXISTS kv_state (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (namespace, key)
 );
+
+CREATE TABLE IF NOT EXISTS appointment_commits (
+    commit_id        TEXT PRIMARY KEY NOT NULL,
+    parent_commit_id TEXT REFERENCES appointment_commits(commit_id)
+                     ON DELETE RESTRICT ON UPDATE RESTRICT,
+    stream_id        TEXT NOT NULL,
+    timestamp        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    actor_type       TEXT NOT NULL
+                     CHECK (actor_type IN ('ai','admin','system','patient')),
+    actor_id         TEXT NOT NULL,
+    action           TEXT NOT NULL
+                     CHECK (action IN (
+                         'CREATE','RESCHEDULE','CANCEL','NO_SHOW','COMPLETE',
+                         'HOLD','RELEASE_HOLD','AMEND_NOTE','SHADOW_VALIDATION'
+                     )),
+    prev_state       TEXT,
+    new_state        TEXT NOT NULL,
+    intent_payload   TEXT,
+    validation_hash  TEXT NOT NULL,
+    rules_version    TEXT NOT NULL,
+    idempotency_key  TEXT UNIQUE NOT NULL,
+    rag_source_ids   TEXT NOT NULL DEFAULT '[]',
+    CONSTRAINT chk_stream_not_empty CHECK (length(stream_id) > 0),
+    CONSTRAINT chk_actor_not_empty  CHECK (length(actor_id) > 0),
+    CONSTRAINT chk_hash_not_empty   CHECK (length(validation_hash) > 0),
+    CONSTRAINT chk_rules_not_empty  CHECK (length(rules_version) > 0)
+);
+
+CREATE TRIGGER IF NOT EXISTS appointment_commits_no_update
+BEFORE UPDATE ON appointment_commits
+BEGIN
+    SELECT RAISE(ABORT, 'appointment_commits is append-only: UPDATE not allowed');
+END;
+
+CREATE TRIGGER IF NOT EXISTS appointment_commits_no_delete
+BEFORE DELETE ON appointment_commits
+BEGIN
+    SELECT RAISE(ABORT, 'appointment_commits is append-only: DELETE not allowed');
+END;
+
+CREATE INDEX IF NOT EXISTS idx_commits_stream_ts
+    ON appointment_commits(stream_id, timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_commits_parent
+    ON appointment_commits(parent_commit_id);
+CREATE INDEX IF NOT EXISTS idx_commits_actor
+    ON appointment_commits(actor_type, actor_id, timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_commits_action_ts
+    ON appointment_commits(action, timestamp DESC);
+
+CREATE VIEW IF NOT EXISTS v_appointment_current_state AS
+SELECT
+    c.stream_id        AS appointment_id,
+    c.commit_id        AS latest_commit_id,
+    c.timestamp        AS last_updated,
+    c.new_state        AS state_json,
+    c.action           AS last_action,
+    c.actor_type       AS last_actor_type,
+    c.actor_id         AS last_actor_id
+FROM appointment_commits c
+INNER JOIN (
+    SELECT stream_id, MAX(rowid) AS max_rowid
+    FROM appointment_commits
+    GROUP BY stream_id
+) latest
+    ON c.rowid = latest.max_rowid;
 """
 
 
@@ -63,6 +129,7 @@ def _connect():
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys = ON")
         yield conn
         conn.commit()
     finally:
@@ -74,6 +141,7 @@ def _init_schema() -> None:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(DB_PATH), timeout=10.0)
     try:
+        conn.execute("PRAGMA foreign_keys = ON")
         conn.executescript(SCHEMA)
         conn.commit()
     finally:
@@ -101,6 +169,27 @@ def make_booking_uid(shop_id: str, user_id: str, booking: dict) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
 
+def _slot_bookable(booking_date: str, booking_time: str) -> bool:
+    """A slot check only makes sense for a normalised ISO date and HH:MM time."""
+    d = (booking_date or "").strip()
+    t = (booking_time or "").strip()
+    if len(d) != 10 or d[4] != "-" or d[7] != "-":
+        return False
+    if len(t) != 5 or t[2] != ":":
+        return False
+    return d.replace("-", "").isdigit() and t.replace(":", "").isdigit()
+
+
+def _slot_taken(conn, shop_id: str, booking_date: str, booking_time: str) -> bool:
+    """One room per slot: any existing row for this shop/date/time occupies it."""
+    row = conn.execute(
+        "SELECT booking_uid FROM bookings"
+        " WHERE shop_id = ? AND booking_date = ? AND booking_time = ? LIMIT 1",
+        (str(shop_id).lower(), booking_date, booking_time),
+    ).fetchone()
+    return row is not None
+
+
 def claim_booking(shop_id: str, user_id: str, booking: dict) -> tuple:
     """Insert the booking if new. Returns (uid, state) where state is
     'new' | 'retry' | 'duplicate_synced'.
@@ -110,6 +199,13 @@ def claim_booking(shop_id: str, user_id: str, booking: dict) -> tuple:
     with _connect() as conn:
         row = conn.execute("SELECT status FROM bookings WHERE booking_uid = ?", (uid,)).fetchone()
         if row is None:
+            _slot_date = str(booking.get("booking_date", "")).strip()
+            _slot_time = str(booking.get("booking_time", "")).strip()
+            if _slot_bookable(_slot_date, _slot_time) and _slot_taken(
+                conn, shop_id, _slot_date, _slot_time
+            ):
+                logger.info("[%s] slot already booked %s %s", shop_id, _slot_date, _slot_time)
+                return uid, "slot_taken"
             conn.execute(
                 """
                 INSERT INTO bookings (
@@ -291,3 +387,96 @@ def prune_state(chat_days: int = 30, pending_days: int = 7) -> int:
             removed += 1
 
     return removed
+
+
+COMMITS_RULES_VERSION = os.getenv("COMMITS_RULES_VERSION", "2026-12-02.1")
+
+
+def _canon_json(value) -> str:
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def _commit_hash(prev_state, new_state, rules_version: str) -> str:
+    head = "NULL" if prev_state is None else _canon_json(prev_state)
+    payload = "|".join([head, _canon_json(new_state), str(rules_version)])
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def append_commit(
+    stream_id: str,
+    actor_type: str,
+    actor_id: str,
+    action: str,
+    new_state: dict,
+    prev_state=None,
+    intent_payload=None,
+    rules_version: str = "",
+    idempotency_key: str = "",
+    rag_source_ids=None,
+) -> tuple:
+    """Append one commit to the ledger.
+
+    Returns (commit_id, state) where state is 'new' or 'replayed'.
+    Raises on constraint violations. Never updates or deletes.
+    """
+    version = rules_version or COMMITS_RULES_VERSION
+    digest = _commit_hash(prev_state, new_state, version)
+    key = idempotency_key or hashlib.sha256(
+        "|".join([str(stream_id), str(action), digest]).encode("utf-8")
+    ).hexdigest()
+    with _connect() as conn:
+        seen = conn.execute(
+            "SELECT commit_id FROM appointment_commits WHERE idempotency_key = ?",
+            (key,),
+        ).fetchone()
+        if seen is not None:
+            return seen["commit_id"], "replayed"
+        parent = conn.execute(
+            "SELECT commit_id FROM appointment_commits WHERE stream_id = ?"
+            " ORDER BY rowid DESC LIMIT 1",
+            (str(stream_id),),
+        ).fetchone()
+        commit_id = uuid.uuid4().hex
+        conn.execute(
+            "INSERT INTO appointment_commits ("
+            "commit_id, parent_commit_id, stream_id, actor_type, actor_id, action,"
+            " prev_state, new_state, intent_payload, validation_hash, rules_version,"
+            " idempotency_key, rag_source_ids) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                commit_id,
+                parent["commit_id"] if parent else None,
+                str(stream_id),
+                actor_type,
+                actor_id,
+                action,
+                None if prev_state is None else _canon_json(prev_state),
+                _canon_json(new_state),
+                None if intent_payload is None else _canon_json(intent_payload),
+                digest,
+                version,
+                key,
+                json.dumps(rag_source_ids or [], ensure_ascii=False),
+            ),
+        )
+        return commit_id, "new"
+
+
+def latest_commit(stream_id: str):
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM appointment_commits WHERE stream_id = ? ORDER BY rowid DESC LIMIT 1",
+            (str(stream_id),),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def commit_count(stream_id: str = "") -> int:
+    with _connect() as conn:
+        if stream_id:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM appointment_commits WHERE stream_id = ?",
+                (str(stream_id),),
+            ).fetchone()
+        else:
+            row = conn.execute("SELECT COUNT(*) AS n FROM appointment_commits").fetchone()
+        return int(row["n"])

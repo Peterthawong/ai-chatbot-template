@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 # เก็บประวัติแชท (จำ 8 ข้อความล่าสุด), คิวรอยืนยัน และ Cache ข้อมูลร้านใน RAM
 CHAT_HISTORIES = db.SqliteDict("chat_history")
 PENDING_BOOKINGS = db.SqliteDict("pending_booking")
+SLOT_BLOCKED = db.SqliteDict("slot_blocked")
 CUSTOMER_PROFILES = db.SqliteDict("customer_profile")
 KNOWLEDGE_CACHE: dict[str, tuple[float, str]] = {}
 CACHE_TTL_SECONDS = int(os.getenv("KNOWLEDGE_CACHE_TTL", "60"))  # seconds; 0 = always fresh
@@ -87,6 +88,9 @@ BOOKING_MAX_DAYS_AHEAD = int(os.getenv("BOOKING_MAX_DAYS_AHEAD", "365"))
 _MSG_BAD_DATE_CUSTOMER = "ขออภัยค่ะ ระบบอ่านวันที่ที่แจ้งได้เป็น \"%(date)s\" ซึ่งไม่ถูกต้องหรือเป็นวันที่ผ่านมาแล้ว 🙏\nวันนี้คือ %(today)s กรุณาแจ้งวันที่ต้องการจองใหม่ แล้วพิมพ์ \"ยืนยัน\" อีกครั้งนะคะ"
 _MSG_BAD_DATE_FAR = 'ขออภัยค่ะ ระบบรับจองล่วงหน้าได้ไม่เกิน 1 ปี จึงยังรับวันที่ %(date)s ไม่ได้ 🙏\nวันนี้คือ %(today)s กรุณาเลือกวันที่ใกล้กว่านี้ แล้วพิมพ์ "ยืนยัน" อีกครั้งนะคะ'
 _MSG_BAD_DATE_UNREADABLE = 'ขออภัยค่ะ ระบบอ่านวันที่ "%(date)s" ไม่ออก 🙏\nวันนี้คือ %(today)s กรุณาแจ้งเป็น วัน เดือน ปี เช่น 5 ธันวาคม 2569 แล้วพิมพ์ "ยืนยัน" อีกครั้งนะคะ'
+_MSG_SLOT_TAKEN_CUSTOMER = 'ขออภัยค่ะ ช่วงเวลา %(date)s เวลา %(time)s มีลูกค้าจองไว้แล้ว 🙏\nกรุณาแจ้งวันและเวลาอื่นที่สะดวก แล้วพิมพ์ "ยืนยัน" อีกครั้งนะคะ'
+_MSG_SLOT_TAKEN_ADMIN = '⚠️ ไม่ได้บันทึกคิว เพราะช่วงเวลานี้ถูกจองแล้ว [%(shop)s]\n%(summary)s\nกรุณาติดต่อลูกค้าเพื่อเลื่อนนัดครับ'
+_MSG_BAD_TIME_CUSTOMER = 'ขออภัยค่ะ ระบบอ่านเวลาที่แจ้งได้เป็น "%(time)s" ไม่ออก 🙏\nกรุณาแจ้งเวลาเป็น ชั่วโมง เช่น 14:00 แล้วพิมพ์ "ยืนยัน" อีกครั้งนะคะ'
 _MSG_BAD_DATE_ADMIN = "⚠️ ไม่ได้บันทึกคิว เพราะวันที่ไม่ผ่านการตรวจสอบ [%(shop)s]\n%(summary)s\nวันที่ที่ได้รับ: %(date)s\nกรุณาติดต่อลูกค้าเพื่อยืนยันวันนัดด้วยครับ"
 
 _DATE_RULE = (
@@ -543,6 +547,9 @@ def _last_model_text(session_key) -> str:
 def _ensure_draft(session_key) -> bool:
     if session_key in PENDING_BOOKINGS:
         return True
+    if SLOT_BLOCKED.get(session_key):
+        logger.info("draft recovery skipped: slot was already taken")
+        return False
     model_text = _last_model_text(session_key)
     recovered = _draft_from_text(model_text)
     recovered_from = "tag"
@@ -831,6 +838,7 @@ async def _commit_booking(config: dict, session_key: tuple, user_id: str):
         booking["booking_time"] = parsed_time
     else:
         logger.warning(f"[{shop_id}] Booking time not normalised: {raw_time!r}")
+        return _MSG_BAD_TIME_CUSTOMER % {"time": raw_time or "-"}, None
 
     summary = _booking_summary(booking)
 
@@ -848,6 +856,14 @@ async def _commit_booking(config: dict, session_key: tuple, user_id: str):
         PENDING_BOOKINGS.pop(session_key, None)
         logger.info(f"[{shop_id}] Duplicate booking ignored uid={uid[:8]}")
         return _MSG_DUPLICATE_CUSTOMER, None
+    if db_state == "slot_taken":
+        PENDING_BOOKINGS.pop(session_key, None)
+        SLOT_BLOCKED[session_key] = True
+        logger.warning(f"[{shop_id}] slot taken, draft cleared uid={uid[:8]}")
+        return _MSG_SLOT_TAKEN_CUSTOMER % {
+            "date": _thai_date_display(booking.get("booking_date", "")),
+            "time": booking.get("booking_time", "-"),
+        }, (_MSG_SLOT_TAKEN_ADMIN % {"shop": shop_name, "summary": summary})
 
     ok = False
     error_text = ""
@@ -1213,6 +1229,7 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
         has_booking_action = True
         try:
             PENDING_BOOKINGS[session_key] = draft
+            SLOT_BLOCKED.pop(session_key, None)
             logger.info(f"[{shop_id}] draft stored key={PENDING_BOOKINGS._encode(session_key)}")
             _remember_customer(shop_id, user_id, draft)
         except Exception as store_err:

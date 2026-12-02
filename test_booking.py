@@ -18,6 +18,7 @@ class FakeDB:
         self.synced = []
         self.failed = []
         self.raise_on_claim = None
+        self.taken_slots = set()
 
     def claim_booking(self, shop_id, user_id, booking):
         if self.raise_on_claim:
@@ -26,6 +27,9 @@ class FakeDB:
         self.claims.append((uid, shop_id, user_id))
         prev = self.rows.get(uid)
         if prev is None:
+            slot = (shop_id.lower(), booking.get("booking_date"), booking.get("booking_time"))
+            if self.taken_slots and slot in self.taken_slots:
+                return uid, "slot_taken"
             self.rows[uid] = "pending_sync"
             return uid, "new"
         if prev == "synced":
@@ -349,14 +353,45 @@ def test_thai_date_text():
     check("thai_text known", d(TODAY) == "%d %s พ.ศ. %d" % (TODAY.day, A.THAI_MONTHS[TODAY.month], TODAY.year + 543), d(TODAY))
 
 
+
+
+def test_slot_taken_blocks_booking():
+    reset()
+    FAKE.taken_slots = {("testshop", FUTURE.isoformat(), "10:00")}
+    A.PENDING_BOOKINGS[KEY] = draft_with(booking_date=FUTURE.isoformat(), booking_time="10:00")
+    with patch.object(A, "save_booking_to_sheets", return_value=True) as m:
+        reply, alert = run()
+    check("slot taken: sheet not called", m.call_count == 0, m.call_count)
+    check("slot taken: customer told", reply.startswith(A._MSG_SLOT_TAKEN_CUSTOMER.split("%")[0].strip()[:12]), reply[:40])
+    check("slot taken: admin warned", alert is not None)
+    check("slot taken: draft cleared", KEY not in A.PENDING_BOOKINGS)
+    check("slot taken: recovery blocked", A._ensure_draft(KEY) is False)
+    FAKE.taken_slots = set()
+    A.SLOT_BLOCKED.pop(KEY, None)
+
+
+def test_bad_time_blocks_commit():
+    reset()
+    A.PENDING_BOOKINGS[KEY] = draft_with(booking_date=FUTURE.isoformat(), booking_time="afternoon")
+    with patch.object(A, "save_booking_to_sheets", return_value=True) as m:
+        reply, alert = run()
+    check("bad time: sheet not called", m.call_count == 0, m.call_count)
+    check("bad time: customer told", "afternoon" in reply, reply[:40])
+    check("bad time: no admin alert", alert is None)
+
+
+
 test_parser()
 test_duplicate_booking()
 test_db_unavailable_fallback()
 test_db_retry_after_failure()
 test_bad_date_message_content()
 test_thai_date_text()
+test_slot_taken_blocks_booking()
+test_bad_time_blocks_commit()
 
 
 print("")
 print("TOTAL: %d checks, %d failed" % (len(RESULTS), RESULTS.count(False)))
+
 raise SystemExit(1 if False in RESULTS else 0)
