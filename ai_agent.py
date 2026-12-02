@@ -9,7 +9,7 @@ from datetime import datetime, timezone, timedelta
 from google import genai
 from google.genai import types
 import db
-from sheets_service import get_shop_knowledge, save_booking_to_sheets
+from sheets_service import get_shop_knowledge, save_booking_to_sheets, cancel_booking_in_sheets
 
 logger = logging.getLogger(__name__)
 
@@ -728,6 +728,7 @@ _SHADOW_ACTION_BY_STATE = {
     "new": "CREATE",
     "retry": "RESCHEDULE",
     "slot_taken": "SHADOW_VALIDATION",
+    "cancelled": "CANCEL",
 }
 _SHADOW_COMMITS_COUNTER = {"ok": 0, "error": 0}
 
@@ -838,6 +839,94 @@ def _booking_summary(b: dict) -> str:
         "time": b.get("booking_time", "-"),
         "note": b.get("note", "-"),
     }
+
+
+_MSG_CANCEL_OK_CUSTOMER = "ยกเลิกนัดเรียบร้อยแล้วค่ะ 🙏\n\n%(summary)s\n\nขอบคุณที่แจ้งล่วงหน้าค่ะ"
+_MSG_CANCEL_NONE_CUSTOMER = "ไม่พบนัดที่สามารถยกเลิกได้ค่ะ 🙏\nกรุณาติดต่อเจ้าหน้าที่เพื่อตรวจสอบอีกครั้งนะคะ"
+_MSG_CANCEL_ADMIN = "⚠️ ลูกค้ายกเลิกนัด [%(shop)s]\n%(summary)s\n%(note)s"
+_MSG_CANCEL_SHEET_FAIL = "กรุณาลบแถวใน Google Sheets ด้วยตนเอง (แจ้ง Apps Script ไม่สำเร็จ)"
+
+
+def _cancel_summary(row: dict) -> str:
+    return (
+        "ชื่อลูกค้า: %s\nเบอร์โทร: %s\nบริการ: %s\nวัน-เวลา: %s %s"
+        % (
+            row.get("customer_name", "-"),
+            row.get("phone", "-"),
+            row.get("service_name", "-"),
+            _thai_date_display(row.get("booking_date", "")),
+            row.get("booking_time", "-"),
+        )
+    )
+
+
+async def _cancel_booking(config: dict, session_key: tuple, user_id: str):
+    """Cancel the nearest future booking of this user.
+
+    Flips the row to cancelled in the database, appends a CANCEL commit to the
+    ledger and asks the Apps Script to drop the sheet row. The sheet call is
+    best effort: when it fails the admin is told to delete the row by hand and
+    the customer is never told the sheet is clean.
+    """
+    shop_id = config["shop_id"]
+    shop_name = config["shop_name"]
+    PENDING_BOOKINGS.pop(session_key, None)
+
+    try:
+        row = await asyncio.to_thread(db.cancel_booking, shop_id, user_id)
+    except Exception as e:
+        logger.error(f"[{shop_id}] cancel_booking failed: {e!r}")
+        return _MSG_CANCEL_NONE_CUSTOMER, None
+
+    if not row:
+        logger.info(f"[{shop_id}] cancel requested but no upcoming booking user={user_id}")
+        return _MSG_CANCEL_NONE_CUSTOMER, None
+
+    summary = _cancel_summary(row)
+    uid = str(row.get("booking_uid", ""))
+    logger.info(f"[{shop_id}] booking cancelled uid={uid[:8]}")
+
+    if _shadow_commits_enabled():
+        try:
+            _shadow_commit_row(shop_id, user_id, uid, "cancelled", row)
+        except Exception as e:
+            _SHADOW_COMMITS_COUNTER["error"] += 1
+            logger.error(f"[{shop_id}] shadow cancel commit failed: {e!r}")
+
+    sheet_ok = False
+    try:
+        sheet_ok = await asyncio.wait_for(
+            asyncio.to_thread(
+                cancel_booking_in_sheets,
+                apps_script_url=config.get("apps_script_url", ""),
+                customer_name=row.get("customer_name", "-"),
+                phone=row.get("phone", "-"),
+                service_name=row.get("service_name", "-"),
+                booking_date=row.get("booking_date", "-"),
+                booking_time=row.get("booking_time", "-"),
+                note=row.get("note", "-"),
+                user_id=user_id,
+                shop_id=shop_id,
+                shop_name=shop_name,
+            ),
+            timeout=BOOKING_SAVE_TIMEOUT,
+        )
+    except Exception as e:
+        logger.error(f"[{shop_id}] sheet cancel failed: {e!r}")
+        sheet_ok = False
+
+    if sheet_ok:
+        logger.info(f"[{shop_id}] sheet cancel ok uid={uid[:8]}")
+        admin_alert = _MSG_CANCEL_ADMIN % {"shop": shop_name, "summary": summary, "note": ""}
+    else:
+        logger.warning(f"[{shop_id}] sheet cancel FAILED, admin must delete the row manually")
+        admin_alert = _MSG_CANCEL_ADMIN % {
+            "shop": shop_name,
+            "summary": summary,
+            "note": _MSG_CANCEL_SHEET_FAIL + "\n",
+        }
+
+    return _MSG_CANCEL_OK_CUSTOMER % {"summary": summary}, admin_alert
 
 
 async def _commit_booking(config: dict, session_key: tuple, user_id: str):
@@ -1276,8 +1365,10 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
 
     if "[CANCEL_BOOKING]" in raw_text:
         has_booking_action = True
-        PENDING_BOOKINGS.pop(session_key, None)
         raw_text = re.sub(r"\[CANCEL_BOOKING\]", "", raw_text, flags=re.IGNORECASE).strip()
+        logger.info(f"[{shop_id}] CANCEL_BOOKING tag received")
+        cancel_reply, cancel_alert = await _cancel_booking(config, session_key, user_id)
+        return cancel_reply, cancel_alert, None
 
     confirm_requested = False
     if "[BOOKING_CONFIRM]" in raw_text:
