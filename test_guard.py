@@ -10,6 +10,8 @@ import ai_agent as a
 G = a._guard_risky_reply
 PRICE_MSG = a._MSG_PRICE_GUARD_CUSTOMER
 MEDICAL_MSG = a._MSG_MEDICAL_GUARD_CUSTOMER
+CLAIM_MSG = a._MSG_NEED_CONFIRM_CUSTOMER
+CLAIM_KIND = a.GUARD_KIND_BOOKING_CLAIM
 
 # (label, text, env overrides, want_kind, want_changed)
 CASES = [
@@ -86,6 +88,49 @@ src = open("ai_agent.py", encoding="utf-8").read()
 ANCHOR = "    if raw_text and not has_booking_action:"
 check("guard call anchor count 1", src.count(ANCHOR) == 1, "count=%d" % src.count(ANCHOR))
 check("guard skips booking path", "not has_booking_action" in ANCHOR, "")
+
+# ---- booking claim guard (output side, same shape as price/medical) ----
+# Thai is written as \uXXXX escapes so this file stays ASCII-safe.
+CLAIM_CASES = [
+    ("claim saved with emoji",
+     "\u2705 \u0e1a\u0e31\u0e19\u0e17\u0e36\u0e01\u0e04\u0e34\u0e27\u0e40\u0e23\u0e35\u0e22\u0e1a\u0e23\u0e49\u0e2d\u0e22\u0e41\u0e25\u0e49\u0e27\u0e04\u0e48\u0e30", {}, True),
+    ("claim booked plain",
+     "\u0e08\u0e2d\u0e07\u0e40\u0e23\u0e35\u0e22\u0e1a\u0e23\u0e49\u0e2d\u0e22\u0e41\u0e25\u0e49\u0e27\u0e04\u0e48\u0e30", {}, True),
+    ("claim spaced words",
+     "\u0e1a\u0e31\u0e19\u0e17\u0e36\u0e01 \u0e04\u0e34\u0e27 \u0e40\u0e23\u0e35\u0e22\u0e1a\u0e23\u0e49\u0e2d\u0e22\u0e41\u0e25\u0e49\u0e27", {}, True),
+    ("claim future tense skipped",
+     "\u0e08\u0e30\u0e1a\u0e31\u0e19\u0e17\u0e36\u0e01\u0e43\u0e2b\u0e49\u0e19\u0e30\u0e04\u0e30", {}, False),
+    ("claim in progress skipped",
+     "\u0e01\u0e33\u0e25\u0e31\u0e07\u0e1a\u0e31\u0e19\u0e17\u0e36\u0e01\u0e02\u0e49\u0e2d\u0e21\u0e39\u0e25", {}, False),
+    ("claim ask for details skipped",
+     "\u0e02\u0e2d\u0e0a\u0e37\u0e48\u0e2d\u0e41\u0e25\u0e30\u0e40\u0e1a\u0e2d\u0e23\u0e4c\u0e40\u0e1e\u0e37\u0e48\u0e2d\u0e1a\u0e31\u0e19\u0e17\u0e36\u0e01\u0e04\u0e34\u0e27\u0e19\u0e30\u0e04\u0e30", {}, False),
+]
+
+for label, text, env, want_trip in CLAIM_CASES:
+    out, kind, mode = call(text, env)
+    if want_trip:
+        ok = (kind == CLAIM_KIND) and (out == CLAIM_MSG)
+    else:
+        ok = (kind == "") and (out == text)
+    check(label, ok, "kind=%r changed=%s mode=%s" % (kind, out != text, mode))
+
+CLAIM_TEXT = "\u0e1a\u0e31\u0e19\u0e17\u0e36\u0e01\u0e04\u0e34\u0e27\u0e40\u0e23\u0e35\u0e22\u0e1a\u0e23\u0e49\u0e2d\u0e22\u0e41\u0e25\u0e49\u0e27"
+
+out, kind, mode = call(CLAIM_MSG, {})
+check("claim guard text not self-tripping", kind == "" and out == CLAIM_MSG, "kind=%r" % (kind,))
+
+out, kind, mode = call(CLAIM_TEXT, {"BOOKING_CLAIM_GUARD_MODE": "off"})
+check("claim off mode passes text", kind == "" and out == CLAIM_TEXT, "kind=%r" % (kind,))
+
+out, kind, mode = call(CLAIM_TEXT, {"BOOKING_CLAIM_GUARD_MODE": "warn"})
+check("claim warn mode keeps text", kind == CLAIM_KIND and out == CLAIM_TEXT and mode == "warn",
+      "kind=%r mode=%s" % (kind, mode))
+
+out, kind, mode = call(CLAIM_TEXT, {"BOOKING_CLAIM_GUARD_MODE": "banana"})
+check("claim unknown mode blocks", kind == CLAIM_KIND and out == CLAIM_MSG, "kind=%r" % (kind,))
+
+check("claim guard text no emoji", not any(0x1F300 <= ord(c) <= 0x1FAFF for c in CLAIM_MSG), "")
+check("claim guard text no placeholder", "%(" not in CLAIM_MSG, "")
 
 print("")
 print("FAILED:", bad)

@@ -12,7 +12,7 @@ Repo github.com/Peterthawong/ai-chatbot-template · Prod clinic-ai-bot-tl6x.onre
 ## 1. ไฟล์ + เทสต์
 main.py webhook/health/rate limit · ai_agent.py prompt+booking+memory · db.py SQLite · sheets_service.py Apps Script · config.py env ต่อร้าน
 เทสต์ (9 ไฟล์ รันด้วย `python xxx.py` ทีละไฟล์): test_booking 73 · test_cancel 15 · test_commits 26
-test_health 9 · test_db_slot 8 · test_config/test_confirm/test_dates/test_guard (ALL OK / FAILED: 0)
+test_health 9 · test_guard 39 · test_db_slot 8 · test_config/test_confirm/test_dates (ALL OK / FAILED: 0)
 เลข "11 ไฟล์ / 191 checks" ที่เคยเขียนในเอกสารเก่าไม่ตรงกับของจริง — ของจริงคือ 9 ไฟล์ตามข้างบน
 
 ## 2. Flow จอง
@@ -36,7 +36,9 @@ Phase 2: `SHADOW_COMMITS`=0 (โค้ดอ่านแล้วผ่าน `_
 `/health/{shop_id}` เพิ่ม: `shadow_commits_enabled` · `shadow_commits_ok` · `shadow_commits_error` · `commits_total` — อ่านพลาดคืน -1
 log `shadow commits enabled=0/1` ออกตอน startup (main.py:341) แล้ว ไม่ใช่ต่อการจอง
 `CUSTOMER_MEMORY_DAYS`=7 · `CUSTOMER_MEMORY_MAX_DAYS`=365
-`PRICE_GUARD_MODE`=warn · `MEDICAL_GUARD_MODE`=block — `off|warn|block` อ่านตอนเรียก ไม่ใช่ตอน import
+`PRICE_GUARD_MODE`=warn · `MEDICAL_GUARD_MODE`=block · `BOOKING_CLAIM_GUARD_MODE`=block
+ทั้งสามเป็น `off|warn|block` อ่านตอนเรียก ไม่ใช่ตอน import · ค่าที่ไม่รู้จักตกไปที่ default ของ guard นั้น
+(`_guard_mode` normalize แล้ว — เดิมคืนค่าดิบ ทำให้ log เป็น `mode=banana`)
 
 ## 5. Root cause ที่แก้แล้ว (อย่าให้กลับมา)
 กดยืนยัน→ไม่พบข้อมูล = **โมเดลไม่ส่งแท็กเลย** (ไม่ใช่ regex) → กู้จาก recap
@@ -70,13 +72,16 @@ FB-01/02/03/10/12 = งานโครงสร้าง (queue, healthcheck, to
 ตัดออก: OpenThai-SystemOne (0.8B decision model ไม่ใช่ chatbot, ต้อง GPU+torch)
 
 ## 10. บั๊กเล็กค้าง
-`_MSG_NO_DRAFT` พิมพ์ผิด "รบวน"→"กรุณา" · `_ensure_draft` log ซ้ำ 2 บรรทัด (494 + 505) · `_guard_mode` คืนค่าดิบ ทำให้ log เป็น `mode=banana` (cosmetic)
+ปิดแล้ว: `_MSG_NO_DRAFT` typo "รบวน" (6aa48c9) · `_ensure_draft` log ซ้ำ 2 บรรทัด (838b472)
+ปิดแล้วพร้อมงาน FB-04/07 booking claim: `_guard_mode` คืนค่าดิบทำให้ log เป็น `mode=banana` ⇒ normalize เป็น off|warn|block
 `_MSG_BAD_DATE_CUSTOMER` ไม่มี "พ.ศ." = อาจไม่ใช่บั๊ก เพราะ `%(today)s` มาจาก `_thai_date_text` ที่มี พ.ศ. อยู่แล้ว
-โมเดลตอบเองว่า "น้องเอมบันทึกคิวเรียบร้อยแล้วค่ะ" ทั้งที่ยังไม่กดยืนยันและยังไม่มีการ commit (เห็น 3 ครั้งบน prod
-2 ธ.ค. 2026) · ลูกค้าจริงจะเชื่อว่าจองแล้วทั้งที่ไม่มีนัด · ยังไม่แตะ prompt ตาม contract — ต้องตัดสินใจว่าจะดักที่ output
-หรือแก้ prompt · `push_sent` ใน `/health` ชื่อหลอก อ่านผิดง่าย (จริง = จำนวน push หาแอดมิน ไม่ใช่ครั้งที่เขียนชีต)
+ปิดแล้ว: โมเดลตอบเองว่า "บันทึกคิวเรียบร้อยแล้ว" ทั้งที่ยังไม่กดยืนยัน (เห็น 3 ครั้งบน prod 2 ธ.ค. 2026)
+⇒ ดักที่ output ด้วย `GUARD_KIND_BOOKING_CLAIM` + `_MSG_NEED_CONFIRM_CUSTOMER` (ไม่แตะ prompt เพราะ prompt-only เคยล้มเหลว FB-04/07)
+ยังเปิด: `push_sent` ใน `/health` ชื่อหลอก อ่านผิดง่าย (จริง = จำนวน push หาแอดมิน ไม่ใช่ครั้งที่เขียนชีต)
 
 ## 11. ความเสี่ยงเปิด
+guard ใหม่ `BOOKING_CLAIM_GUARD_MODE` จับได้เฉพาะ keyword ไทยล้วน ⇒ **fail-open** (ประโยคผันคำไม่ตรงรายการหลุด)
+และ **false positive ได้** ถ้าโมเดลพูดถึงการบันทึกคิวในบริบทอื่น · ทุกครั้งที่ trip มี log `RAW TAIL` ที่ call site (ai_agent.py) ให้ตรวจย้อนหลัง
 recap พึ่งป้ายในข้อความ (ขาดป้าย=ถามใหม่ ไม่บันทึกมั่ว) · KNOWLEDGE_CACHE/rate limit อยู่ RAM · `--workers 1` เท่านั้น · ไม่มี PDPA consent · ไม่มี route `/health` เลย (main.py:81 = `/`, main.py:268 = `/health/{shop_id}`) — root `/` ตอบ `status: ok` แต่ไม่บอก commit SHA — ดูของจริงได้จาก `commits_total` กับ `shadow_commits_*` ใน `/health/{shop_id}` เท่านั้น · guard พึ่ง keyword ล้วน · alert body ต่อท้ายแล้วแต่ยังไม่ทดสอบบน prod · ยังไม่ยืนยันว่า Render มี persistent disk
 (`db.py:_resolve_db_path` ใช้ `/data/bookings.db` ถ้ามี dir ไม่งั้น `bookings.db` ใน container ⇒ ledger อาจหายทุก redeploy
 วิธีเช็ก: จด `commits_total` แล้ว redeploy เทียบ — ยังไม่ได้ทดสอบ)
@@ -122,6 +127,26 @@ Blocker ก่อนมี PII จริงบน prod:
 ข้อควรระวังที่เจอตอนทำ:
 - `PRAGMA foreign_keys` เป็น per-connection ไม่ติดกับไฟล์
 - `strftime('%f')` ละเอียดแค่ ms ⇒ VIEW ใช้ MAX(rowid) ไม่ใช่ MAX(timestamp)
+
+## 16. FB-04/07 booking claim guard (ทำแล้ว — session 2)
+เพิ่ม kind ที่ 3 ใน `_guard_risky_reply` (ai_agent.py:785) — ไม่ต้องย้าย call site เพราะ `not has_booking_action` ครอบอยู่แล้ว
+
+กลไก:
+- `_BOOKING_CLAIM_TOKENS` = อดีตกาล/ยืนยันแล้วเท่านั้น ("บันทึกคิวเรียบร้อย", "จองเรียบร้อย", "ยืนยันนัดแล้ว", "คิวถูกบันทึก", ...)
+- `_BOOKING_CLAIM_FUTURE_MARKERS` = `จะ` / `กำลัง` — ถ้าอยู่ก่อน token ภายใน 6 ตัวอักษร ให้ข้าม occurrence นั้น
+  (ไม่งั้น "จะบันทึกให้นะคะ" / "กำลังบันทึกข้อมูล" / "ขอชื่อ-เบอร์เพื่อบันทึกคิว" จะโดนดักผิด)
+- `BOOKING_CLAIM_GUARD_MODE` default **block** (ต่างจากราคาที่ warn) เพราะข้อความเท็จเรื่องนัดทำให้ลูกค้าไม่มา
+- ข้อความแทน `_MSG_NEED_CONFIRM_CUSTOMER` — ไม่มี emoji ตามกฎ · ไม่มี `%(...)s`
+- `_guard_mode` normalize เป็น off|warn|block แล้ว ค่าที่ไม่รู้จัก ⇒ default (เดิม `banana` ผ่านดิบ)
+
+พิสูจน์ว่าไม่กระทบ flow จอง: `_commit_booking` ถูกเรียกแค่ 2 จุด (fast-path + `confirm_requested`) และทั้งคู่ `return` ก่อนถึง guard
+⇒ `_MSG_OK_CUSTOMER` / `_MSG_DUPLICATE_CUSTOMER` / `_MSG_SLOT_TAKEN_CUSTOMER` ไม่เคยผ่าน `_guard_risky_reply`
+เทสต์: test_guard 39 checks (26 เดิม + 13 ใหม่) · test_booking 73 · test_cancel 15 ยังเขียว
+
+ข้อจำกัด (อย่าลบ):
+1. keyword ไทยล้วน = fail-open ประโยคผันคำไม่ตรงรายการหลุด (เหมือน guard ราคา/การแพทย์)
+2. false positive — ลูกค้าอาจได้ `_MSG_NEED_CONFIRM_CUSTOMER` ทั้งที่ไม่ได้ถามเรื่องจอง · ใช้ `RAW TAIL` ใน log ตรวจย้อนหลัง
+3. ถ้าลูกค้ามี draft ครบและพิมพ์ "ยืนยัน" → ไปทาง fast-path/confirm_path ที่ `return` ก่อน ⇒ guard ไม่ทับข้อความยืนยันจริง (ไม่มีลูป)
 
 ## 14. Sprint 2 — ยกเลิกนัด (ทำแล้ว 2 ธ.ค. 2026)
 commits: `bf4acc3` (db + sheets) · `1e16ef7` (ai_agent + test_cancel)
