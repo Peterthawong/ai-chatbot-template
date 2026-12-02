@@ -78,6 +78,13 @@ FB-01/02/03/10/12 = งานโครงสร้าง (queue, healthcheck, to
 ปิดแล้ว: โมเดลตอบเองว่า "บันทึกคิวเรียบร้อยแล้ว" ทั้งที่ยังไม่กดยืนยัน (เห็น 3 ครั้งบน prod 2 ธ.ค. 2026)
 ⇒ ดักที่ output ด้วย `GUARD_KIND_BOOKING_CLAIM` + `_MSG_NEED_CONFIRM_CUSTOMER` (ไม่แตะ prompt เพราะ prompt-only เคยล้มเหลว FB-04/07)
 ยังเปิด: `push_sent` ใน `/health` ชื่อหลอก อ่านผิดง่าย (จริง = จำนวน push หาแอดมิน ไม่ใช่ครั้งที่เขียนชีต)
+🔴 บั๊กพี่น้อง (เจอบน prod 2 ธ.ค. 2026 23:02 ระหว่างทดสอบ guard): โมเดลตอบ "พิมพ์คำว่ายืนยัน เพื่อยืนยันการจองคิว
+ตามรายละเอียดที่ทวนให้แล้ว" **ทั้งที่ไม่มี draft ใน PENDING_BOOKINGS เลย** (draft ถูกล้างตอน `slot_taken` 12:18)
+⇒ ลูกค้ากด "ยืนยัน" แล้วได้ `_MSG_NO_DRAFT` ("ไม่พบข้อมูลการจองที่รอยืนยัน") เสียเทิร์นและสับสน
+ยืนยันแล้วว่าไม่มีการบันทึกผิด: `commits_total` ไม่ขยับ (3) · ไม่มีแถว ledger · ไม่มีชีตถูกยิง
+**แก้ไม่ได้ด้วย token ใน `_guard_risky_reply` เพราะประโยคนี้เป็นคำตอบปกติเมื่อมี draft จริง** — `_guard_risky_reply(text)`
+เป็น text-only ไม่รู้จัก `PENDING_BOOKINGS` ⇒ ถ้าจะแก้ต้องส่ง `has_draft` เข้าไป (เปลี่ยน signature + call site + เทสต์)
+ตัดสินใจไว้: เก็บข้อมูลจาก prod ก่อน (ดูความถี่จริง) แล้วค่อยแก้ — ยังไม่แตะ design
 
 ## 11. ความเสี่ยงเปิด
 guard ใหม่ `BOOKING_CLAIM_GUARD_MODE` จับได้เฉพาะ keyword ไทยล้วน ⇒ **fail-open** (ประโยคผันคำไม่ตรงรายการหลุด)
@@ -142,6 +149,9 @@ Blocker ก่อนมี PII จริงบน prod:
 พิสูจน์ว่าไม่กระทบ flow จอง: `_commit_booking` ถูกเรียกแค่ 2 จุด (fast-path + `confirm_requested`) และทั้งคู่ `return` ก่อนถึง guard
 ⇒ `_MSG_OK_CUSTOMER` / `_MSG_DUPLICATE_CUSTOMER` / `_MSG_SLOT_TAKEN_CUSTOMER` ไม่เคยผ่าน `_guard_risky_reply`
 เทสต์: test_guard 39 checks (26 เดิม + 13 ใหม่) · test_booking 73 · test_cancel 15 ยังเขียว
+**ยังไม่พิสูจน์บน prod ว่า guard trip จริง** — deploy แล้ว 2 ธ.ค. 2026 22:52 แต่การทดสอบ 23:02 โมเดลไม่ได้พูดประโยค
+"บันทึกแล้ว" เลย จึงไม่มี log `reply guard tripped kind=booking_claim` · สิ่งที่พิสูจน์ได้แค่ว่า guard ไม่พังและไม่มี false positive รอบนั้น
+เกณฑ์พิสูจน์ที่เหลือ: เห็น log `reply guard tripped kind=booking_claim mode=block RAW TAIL=...` ใน Render
 
 ข้อจำกัด (อย่าลบ):
 1. keyword ไทยล้วน = fail-open ประโยคผันคำไม่ตรงรายการหลุด (เหมือน guard ราคา/การแพทย์)
