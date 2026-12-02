@@ -18,6 +18,7 @@ from linebot.v3.messaging import (
 )
 from linebot.v3.webhooks import MessageEvent, TextMessageContent
 import db
+import ai_agent
 from ai_agent import SYSTEM_ERROR_REPLY, BOOKING_SAVE_TIMEOUT
 from sheets_service import save_booking_to_sheets
 from config import discover_shop_ids, get_shop_config, inspect_shop_env
@@ -272,6 +273,16 @@ async def shop_health(shop_id: str, ping: bool = False):
         pending_sync = db.pending_count(shop_id)
     except Exception:
         pending_sync = -1
+    try:
+        shadow_on = 1 if ai_agent._shadow_commits_enabled() else 0
+        shadow_ok = int(ai_agent._SHADOW_COMMITS_COUNTER.get("ok", 0))
+        shadow_err = int(ai_agent._SHADOW_COMMITS_COUNTER.get("error", 0))
+    except Exception:
+        shadow_on, shadow_ok, shadow_err = -1, -1, -1
+    try:
+        commits_total = db.commit_count()
+    except Exception:
+        commits_total = -1
     result = {
         "shop_id": shop_id.lower(),
         "env_prefix": info["prefix"],
@@ -281,6 +292,10 @@ async def shop_health(shop_id: str, ping: bool = False):
         "warnings": list(info["warnings"]),
         "push_sent": PUSH_COUNTER.get(shop_id.lower(), 0),
         "pending_sync": pending_sync,
+        "shadow_commits_enabled": shadow_on,
+        "shadow_commits_ok": shadow_ok,
+        "shadow_commits_error": shadow_err,
+        "commits_total": commits_total,
         "admin_auth": "enabled" if ADMIN_API_KEY else "disabled",
         "configured": False,
     }
@@ -359,6 +374,17 @@ async def log_shops_on_startup():
     if reserved:
         logger.info("  reserved prefixes present: %s (callable via /bot/<name>/webhook)", ", ".join(reserved))
     logger.info("=" * 64)
+
+    try:
+        _shadow_on = 1 if ai_agent._shadow_commits_enabled() else 0
+    except Exception as exc:
+        _shadow_on = -1
+        logger.error("shadow flag read failed: %r", exc)
+    logger.info("shadow commits enabled=%s (env SHADOW_COMMITS)", _shadow_on)
+    try:
+        logger.info("appointment_commits rows: %d", db.commit_count())
+    except Exception as exc:
+        logger.error("commit count failed: %r", exc)
 
     try:
         removed = db.prune_state()
