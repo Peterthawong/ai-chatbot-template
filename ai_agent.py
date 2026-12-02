@@ -680,6 +680,7 @@ _NON_THAI = re.compile("[^0-9a-zA-Z" + chr(0x0E00) + "-" + chr(0x0E7F) + "]+")
 # ==== FB-04 / FB-07 reply guard (output side only, prompt untouched) ====
 GUARD_KIND_PRICE = "price"
 GUARD_KIND_MEDICAL = "medical"
+GUARD_KIND_BOOKING_CLAIM = "booking_claim"
 
 _PRICE_TOKEN_PATTERNS = (
     re.compile("[0-9][0-9,.]*บาท"),
@@ -720,8 +721,17 @@ _MSG_MEDICAL_GUARD_CUSTOMER = "ขออภัยค่ะ เรื่องก
 _MSG_GUARD_ADMIN = "⚠️ ข้อความตอบลูกค้าถูกดักไว้ก่อนส่ง [%(shop)s]\nลูกค้า: %(user)s\nประเภท: %(kind)s (mode=%(mode)s)\nข้อความเดิม: %(original)s"
 
 
+GUARD_MODES = ("off", "warn", "block")
+
+_MSG_NEED_CONFIRM_CUSTOMER = "ขออภัยค่ะ ระบบยังไม่ได้รับการยืนยันจากคุณ จึงยังไม่มีการบันทึกนัดหมายใด ๆ กรุณาตรวจสอบรายละเอียดการจอง แล้วพิมพ์คำว่า \"ยืนยัน\" อีกครั้งหากต้องการจองจริงค่ะ"
+
+
 def _guard_mode(name: str, default: str) -> str:
-    return (os.getenv(name, default) or default).strip().lower()
+    """Read a guard mode on every call. Unknown values fall back to `default`."""
+    value = (os.getenv(name, default) or default).strip().lower()
+    if value in GUARD_MODES:
+        return value
+    return default if default in GUARD_MODES else "warn"
 
 
 _SHADOW_ACTION_BY_STATE = {
@@ -782,11 +792,51 @@ def _guard_medical_hit(compact: str) -> bool:
     return any(tok in compact for tok in _MEDICAL_TOKENS)
 
 
+_BOOKING_CLAIM_TOKENS = (
+    "บันทึกคิวเรียบร้อย",
+    "บันทึกการจองคิวเรียบร้อย",
+    "บันทึกนัดเรียบร้อย",
+    "บันทึกเข้าคิวแล้ว",
+    "จองเรียบร้อย",
+    "จองคิวสำเร็จ",
+    "จองสำเร็จ",
+    "ยืนยันนัดแล้ว",
+    "นัดเรียบร้อย",
+    "คิวถูกบันทึก",
+    "นัดถูกบันทึก",
+)
+
+_BOOKING_CLAIM_FUTURE_MARKERS = ("จะ", "กำลัง")
+
+
+def _guard_booking_claim_hit(compact: str) -> bool:
+    """True when the reply claims a booking is already saved.
+
+    Only past tense counts. A "จะ" or "กำลัง" just before the token means the
+    bot is still describing work it will do, so that occurrence is skipped.
+    Known limit: the token list is Thai keywords only, so a reworded claim
+    still gets through (fail-open, same as the price and medical guards).
+    """
+    for token in _BOOKING_CLAIM_TOKENS:
+        start = 0
+        while True:
+            idx = compact.find(token, start)
+            if idx < 0:
+                break
+            prefix = compact[max(0, idx - 6):idx]
+            if not prefix.endswith(_BOOKING_CLAIM_FUTURE_MARKERS):
+                return True
+            start = idx + 1
+    return False
+
+
 def _guard_risky_reply(text: str) -> tuple:
     """FB-04 (price) / FB-07 (medical) guard. Output side only, no prompt change.
 
     Returns (text_out, kind, mode). kind == "" means nothing tripped.
-    Modes come from env: off | warn | block. Unknown value = warn.
+    Modes come from env: off | warn | block. Unknown value falls back to the
+    per-guard default. The booking claim guard defaults to block because a false
+    "already saved" reply sends the customer home without an appointment.
     """
     if not text:
         return text, "", ""
@@ -796,6 +846,11 @@ def _guard_risky_reply(text: str) -> tuple:
         if medical_mode == "block":
             return _MSG_MEDICAL_GUARD_CUSTOMER, GUARD_KIND_MEDICAL, medical_mode
         return text, GUARD_KIND_MEDICAL, medical_mode
+    claim_mode = _guard_mode("BOOKING_CLAIM_GUARD_MODE", "block")
+    if claim_mode != "off" and _guard_booking_claim_hit(compact):
+        if claim_mode == "block":
+            return _MSG_NEED_CONFIRM_CUSTOMER, GUARD_KIND_BOOKING_CLAIM, claim_mode
+        return text, GUARD_KIND_BOOKING_CLAIM, claim_mode
     price_mode = _guard_mode("PRICE_GUARD_MODE", "warn")
     if price_mode != "off" and _guard_price_hit(compact):
         if price_mode == "block":
