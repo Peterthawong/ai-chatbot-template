@@ -9,7 +9,7 @@ Repo github.com/Peterthawong/ai-chatbot-template · Prod clinic-ai-bot-tl6x.onre
 
 ## 1. ไฟล์ + เทสต์
 main.py webhook/health/rate limit · ai_agent.py prompt+booking+memory · db.py SQLite · sheets_service.py Apps Script · config.py env ต่อร้าน
-เทสต์: test_booking 65 · test_confirm 8 · test_config 3 · check_recap 16 · check_memory 13 · check_weekday 10 · test_dates 16 · test_guard 26
+เทสต์: test_booking 73 (+slot 5, bad-time 3) · test_db_slot 8 · test_commits 18
 
 ## 2. Flow จอง
 ask_shop_ai → `_remember_customer` → fast-path `_looks_like_confirm` + `_ensure_draft`
@@ -25,6 +25,7 @@ DB = source of truth, ชีต = ปลายทาง (ชีตล่มค�
 ห้าม `DICT[k]["x"]=y` — ต้อง get → แก้ → set กลับ
 
 ## 4. Env ใหม่
+Phase 2: `SHADOW_COMMITS`=0 (ยังไม่มีโค้ดอ่านค่านี้) · `COMMITS_RULES_VERSION`=2026-12-02.1
 `CUSTOMER_MEMORY_DAYS`=7 · `CUSTOMER_MEMORY_MAX_DAYS`=365
 `PRICE_GUARD_MODE`=warn · `MEDICAL_GUARD_MODE`=block — `off|warn|block` อ่านตอนเรียก ไม่ใช่ตอน import
 
@@ -68,3 +69,26 @@ recap พึ่งป้ายในข้อความ (ขาดป้าย
 
 ## 12. หลักการ
 ห้ามบอกสำเร็จถ้าเขียนไม่จริง · ดูโค้ดจริงก่อนสรุป · เสนอ 2 ทางแล้วให้เลือก · commit conventional + body อธิบาย root cause
+
+## 13. Phase 2 Sprint 1 (ค้าง — ทำต่อ session หน้า)
+ทำแล้ว (commit 2065182): slot check ห้องเดียว · `_MSG_SLOT_TAKEN_*` · `_MSG_BAD_TIME_CUSTOMER` ·
+`SLOT_BLOCKED` flag กัน `_ensure_draft` กู้ draft ที่โดนปฏิเสธ · ledger `appointment_commits` +
+trigger append-only + `append_commit()` + VIEW · `PRAGMA foreign_keys=ON`
+
+ยังไม่ทำ:
+1. `SHADOW_COMMITS` ยังไม่มีโค้ดอ่าน — ต่อที่ `_commit_booking` หลัง `claim_booking`
+   (try/except → `logger.error` + counter ห้ามกระทบคำตอบลูกค้า)
+2. `stream_id` ยังไม่มี — แนะนำ uuid4 ตอน CREATE + ตาราง map `booking_uid → appointment_id`
+   เพราะ `booking_uid = sha256(...date...time)` เปลี่ยนเมื่อเลื่อนนัด
+3. capacity > 1 ยังไม่รองรับ — เช็คเวลาเท่ากันเป๊ะ จอง 10:00 (60 น.) กับ 10:30 ไม่บล็อก
+   ต้องมีตาราง `services` + `duration_min` ก่อน
+
+Blocker ก่อนมี PII จริงบน prod:
+- append-only trigger ห้าม DELETE ⇒ PDPA ลบข้อมูลรายคนทำไม่ได้ ต้องเลือก
+  crypto-shredding หรือแยก PII ออกจาก ledger
+- pytest ยังไม่อยู่ใน requirements — DoD ที่เขียนว่า pytest ยังไม่จริง
+  (ใช้สคริปต์ `python xxx.py` + `raise SystemExit`)
+
+ข้อควรระวังที่เจอตอนทำ:
+- `PRAGMA foreign_keys` เป็น per-connection ไม่ติดกับไฟล์
+- `strftime('%f')` ละเอียดแค่ ms ⇒ VIEW ใช้ MAX(rowid) ไม่ใช่ MAX(timestamp)
