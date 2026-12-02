@@ -1,7 +1,8 @@
 # DEV HANDOFF — AI Chatbot Template (LINE OA multi-tenant)
 
-อัปเดต: 2 ธ.ค. 2026 (session 2) · ทุก commit push แล้วถึง `d8e92a5` (origin/main ตรงกับ local ก่อน commit เอกสารนี้)
+อัปเดต: 2 ธ.ค. 2026 (session 2) · ทุก commit push แล้วถึง `9c272ed` (origin/main ตรงกับ local) · workdir สะอาด
 Phase 2 Sprint 1 ข้อ 1+2 ทำแล้ว + shadow เปิดบน prod (`SHADOW_COMMITS=1`) — ดู §13 · Sprint 2 ยกเลิกนัดทำแล้ว — ดู §14
+FB-04/07 booking claim guard ทำแล้ว (`BOOKING_CLAIM_GUARD_MODE`=block) แต่ **ยังไม่เคย trip บน prod** — ดู §16
 รอบ session 2: ผลทดสอบ prod + ข้อควรระวัง — ดู §15
 
 ## 0. ก่อนแตะ
@@ -89,9 +90,11 @@ FB-01/02/03/10/12 = งานโครงสร้าง (queue, healthcheck, to
 ## 11. ความเสี่ยงเปิด
 guard ใหม่ `BOOKING_CLAIM_GUARD_MODE` จับได้เฉพาะ keyword ไทยล้วน ⇒ **fail-open** (ประโยคผันคำไม่ตรงรายการหลุด)
 และ **false positive ได้** ถ้าโมเดลพูดถึงการบันทึกคิวในบริบทอื่น · ทุกครั้งที่ trip มี log `RAW TAIL` ที่ call site (ai_agent.py) ให้ตรวจย้อนหลัง
-recap พึ่งป้ายในข้อความ (ขาดป้าย=ถามใหม่ ไม่บันทึกมั่ว) · KNOWLEDGE_CACHE/rate limit อยู่ RAM · `--workers 1` เท่านั้น · ไม่มี PDPA consent · ไม่มี route `/health` เลย (main.py:81 = `/`, main.py:268 = `/health/{shop_id}`) — root `/` ตอบ `status: ok` แต่ไม่บอก commit SHA — ดูของจริงได้จาก `commits_total` กับ `shadow_commits_*` ใน `/health/{shop_id}` เท่านั้น · guard พึ่ง keyword ล้วน · alert body ต่อท้ายแล้วแต่ยังไม่ทดสอบบน prod · ยังไม่ยืนยันว่า Render มี persistent disk
-(`db.py:_resolve_db_path` ใช้ `/data/bookings.db` ถ้ามี dir ไม่งั้น `bookings.db` ใน container ⇒ ledger อาจหายทุก redeploy
-วิธีเช็ก: จด `commits_total` แล้ว redeploy เทียบ — ยังไม่ได้ทดสอบ)
+recap พึ่งป้ายในข้อความ (ขาดป้าย=ถามใหม่ ไม่บันทึกมั่ว) · KNOWLEDGE_CACHE/rate limit อยู่ RAM · `--workers 1` เท่านั้น · ไม่มี PDPA consent · ไม่มี route `/health` เลย (main.py:81 = `/`, main.py:268 = `/health/{shop_id}`) — root `/` ตอบ `status: ok` แต่ไม่บอก commit SHA — ดูของจริงได้จาก `commits_total` กับ `shadow_commits_*` ใน `/health/{shop_id}` เท่านั้น · guard พึ่ง keyword ล้วน · alert body ต่อท้ายแล้วแต่ยังไม่ทดสอบบน prod · **persistent disk: ยังไม่สรุป** — หลักฐานบางส่วน: `commits_total` ยังเป็น 3 หลัง deploy 2 ธ.ค. 2026 22:52
+⇒ ledger ไม่หายในรอบนั้น แต่ยังแยกไม่ได้ว่าเป็น `/data` disk จริง หรือ container ไม่ถูกสร้างใหม่
+(`shadow_commits_ok`/`push_sent` กลับเป็น 0 ตามดีไซน์ เพราะเป็น counter ใน RAM รีเซ็ตตาม process — ห้ามอ่านคู่กับ `commits_total` แล้วคิดว่าเป็นบั๊ก)
+เกณฑ์พิสูจน์ที่เหลือ: ปล่อย service spin down นาน ๆ (free tier) หรือ redeploy ซ้ำ แล้วดูว่า `commits_total` ยังเท่าเดิมไหม
+(`db.py:_resolve_db_path` ใช้ `/data/bookings.db` ถ้ามี dir ไม่งั้น `bookings.db` ใน container)
 
 ## 12. หลักการ
 ⚠️ `sheets_service.py` ถูกแตะใน Sprint 2 (`cancel_booking_in_sheets`) โดยได้รับอนุมัติจาก Human Lead
@@ -195,4 +198,5 @@ commits: `bf4acc3` (db + sheets) · `1e16ef7` (ai_agent + test_cancel)
 - `/refresh` กับ `/reload` = ล้าง `KNOWLEDGE_CACHE` เท่านั้น (main.py:407) ไม่แตะ booking state · ใช้ได้เฉพาะ `admin_ids`
 - ไม่มีคำสั่งในแชทที่ล้าง `pending_booking`/`chat_history`/`slot_blocked` ⇒ เริ่มทดสอบใหม่ = ใช้ LINE account ใหม่
   หรือ restart service (ถ้าไม่มี persistent disk จะล้าง DB ทั้งหมดพร้อมหลักฐาน)
-- ไฟล์ `patch_*.py` ค้างใน workdir 12 ไฟล์ (untracked) · ห้าม `git add .` · ควรพิจารณาใส่ `.gitignore` (ยังไม่ทำ)
+- ไฟล์ `patch_*.py` เคยค้าง 12–14 ไฟล์ — ลบออกหมดแล้ว 2 ธ.ค. 2026 (workdir สะอาด) · ยังไม่มี `.gitignore` สำหรับ pattern นี้
+  (ต้องขออนุญาตก่อนแตะ `.gitignore`) · ห้าม `git add .` เด็ดขาด
