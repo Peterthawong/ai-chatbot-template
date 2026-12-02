@@ -1,6 +1,6 @@
 # DEV HANDOFF — AI Chatbot Template (LINE OA multi-tenant)
 
-อัปเดต: 2 ธ.ค. 2026 · จองผ่าน production แล้ว (log `DB claim state=new` ยืนยัน) · guard FB-04/07 + alert body commit แล้ว (23d4a4e, 1e704ae) ยังไม่ push
+อัปเดต: 2 ธ.ค. 2026 · ทุก commit push แล้วถึง `a69bfe9` (origin/main ตรงกับ local) · guard FB-04/07 + alert body (23d4a4e, 1e704ae) ขึ้น prod แล้ว · Phase 2 Sprint 1: slot check ห้องเดียว + ledger append-only (2065182) — ดู §13
 
 ## 0. ก่อนแตะ
 Repo github.com/Peterthawong/ai-chatbot-template · Prod clinic-ai-bot-tl6x.onrender.com
