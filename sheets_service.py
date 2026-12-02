@@ -87,3 +87,62 @@ def save_booking_to_sheets(
     except Exception as e:
         logger.error(f"[{shop_id}] Error saving booking to sheets: {e}")
         return False
+
+
+
+def cancel_booking_in_sheets(
+    apps_script_url: str,
+    customer_name: str,
+    phone: str,
+    service_name: str,
+    booking_date: str,
+    booking_time: str,
+    note: str,
+    user_id: str,
+    shop_id: str = "",
+    shop_name: str = "",
+) -> bool:
+    """Ask the Apps Script to cancel the matching sheet row.
+
+    Sends action=cancel plus the same identity fields used when booking, so the
+    script can find the row. Returns False when the script is missing, rejects
+    the request, or does not answer ok. Callers must treat False as "the row may
+    still exist in the sheet" and tell the admin to remove it by hand.
+    """
+    if not apps_script_url:
+        return False
+
+    payload = {
+        "action": "cancel",
+        "shop_id": shop_id,
+        "shop_name": shop_name,
+        "customer_name": customer_name,
+        "patient_name": customer_name,
+        "phone": phone,
+        "service": service_name,
+        "service_name": service_name,
+        "date": booking_date,
+        "booking_date": booking_date,
+        "time": booking_time,
+        "preferred_time": booking_time,
+        "note": note,
+        "user_id": user_id,
+    }
+
+    try:
+        with httpx.Client(timeout=15.0, follow_redirects=True) as client:
+            resp = client.post(apps_script_url, json=payload)
+            if resp.status_code not in (200, 201):
+                logger.warning(f"[{shop_id}] Unexpected sheets cancel status: {resp.status_code}")
+                return False
+            try:
+                body = resp.json()
+                if isinstance(body, dict) and body.get("ok") is False:
+                    logger.warning(f"[{shop_id}] Sheets script rejected cancel: {body}")
+                    return False
+            except Exception:
+                pass
+            return True
+    except Exception as e:
+        logger.error(f"[{shop_id}] Error cancelling booking in sheets: {e}")
+        return False

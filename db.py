@@ -184,7 +184,8 @@ def _slot_taken(conn, shop_id: str, booking_date: str, booking_time: str) -> boo
     """One room per slot: any existing row for this shop/date/time occupies it."""
     row = conn.execute(
         "SELECT booking_uid FROM bookings"
-        " WHERE shop_id = ? AND booking_date = ? AND booking_time = ? LIMIT 1",
+        " WHERE shop_id = ? AND booking_date = ? AND booking_time = ?"
+        " AND status != 'cancelled' LIMIT 1",
         (str(shop_id).lower(), booking_date, booking_time),
     ).fetchone()
     return row is not None
@@ -229,6 +230,22 @@ def claim_booking(shop_id: str, user_id: str, booking: dict) -> tuple:
             return uid, "new"
         if row["status"] == "synced":
             return uid, "duplicate_synced"
+        if row["status"] == "cancelled":
+            _slot_date = str(booking.get("booking_date", "")).strip()
+            _slot_time = str(booking.get("booking_time", "")).strip()
+            if _slot_bookable(_slot_date, _slot_time) and _slot_taken(
+                conn, shop_id, _slot_date, _slot_time
+            ):
+                logger.info("[%s] slot already booked %s %s", shop_id, _slot_date, _slot_time)
+                return uid, "slot_taken"
+            conn.execute(
+                "UPDATE bookings SET status = 'pending_sync', attempts = 0,"
+                " last_error = NULL, synced_at = NULL, created_at = ?"
+                " WHERE booking_uid = ?",
+                (now, uid),
+            )
+            logger.info("[%s] cancelled booking re-opened uid=%s", shop_id, uid[:8])
+            return uid, "new"
         return uid, "retry"
 
 
@@ -499,3 +516,29 @@ def stream_id_for(shop_id: str, user_id: str) -> str:
     stream_id = uuid.uuid4().hex
     _APPOINTMENT_STREAM[key] = stream_id
     return stream_id
+
+
+def cancel_booking(shop_id: str, user_id: str, today: str = "") -> dict | None:
+    """Cancel the nearest future booking of this user.
+
+    Returns the cancelled row (status already 'cancelled') or None when the
+    user has no upcoming booking. Cancelled rows stay in the table so the
+    ledger and the sheet can be reconciled; _slot_taken ignores them.
+    """
+    day = (today or "").strip() or datetime.now(timezone.utc).date().isoformat()
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM bookings WHERE shop_id = ? AND user_id = ?"
+            " AND status != 'cancelled' AND booking_date >= ?"
+            " ORDER BY booking_date, booking_time LIMIT 1",
+            (str(shop_id).lower(), str(user_id), day),
+        ).fetchone()
+        if row is None:
+            return None
+        conn.execute(
+            "UPDATE bookings SET status = 'cancelled' WHERE booking_uid = ?",
+            (row["booking_uid"],),
+        )
+        out = dict(row)
+        out["status"] = "cancelled"
+        return out
