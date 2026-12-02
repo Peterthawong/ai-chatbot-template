@@ -12,6 +12,9 @@ main.py webhook/health/rate limit · ai_agent.py prompt+booking+memory · db.py 
 เทสต์: test_booking 73 (+slot 5, bad-time 3) · test_db_slot 8 · test_commits 18
 
 ## 2. Flow จอง
+ยกเลิก: แท็ก `[CANCEL_BOOKING]` → `_cancel_booking()` → `db.cancel_booking()` (นัดใกล้วันที่สุดของ user)
+→ ledger `CANCEL` → `cancel_booking_in_sheets(action="cancel")` — ชีตเป็น best effort
+
 ask_shop_ai → `_remember_customer` → fast-path `_looks_like_confirm` + `_ensure_draft`
 `_ensure_draft` = PENDING_BOOKINGS, ถ้าไม่มี → `_draft_from_text` (แท็ก) → `_draft_from_recap` (recap + ทุกข้อความลูกค้า) → ไม่ได้ = `_MSG_NO_DRAFT`
 `_commit_booking` = date guard → `db.claim_booking` → Sheets → `mark_synced`/`mark_failed`
@@ -70,6 +73,9 @@ FB-01/02/03/10/12 = งานโครงสร้าง (queue, healthcheck, to
 recap พึ่งป้ายในข้อความ (ขาดป้าย=ถามใหม่ ไม่บันทึกมั่ว) · KNOWLEDGE_CACHE/rate limit อยู่ RAM · `--workers 1` เท่านั้น · ไม่มี PDPA consent · ไม่มี route `/health` เลย (main.py:81 = `/`, main.py:268 = `/health/{shop_id}`) — root `/` ตอบ `status: ok` แต่ไม่บอก commit SHA — ดูของจริงได้จาก `commits_total` กับ `shadow_commits_*` ใน `/health/{shop_id}` เท่านั้น · guard พึ่ง keyword ล้วน · alert body ต่อท้ายแล้วแต่ยังไม่ทดสอบบน prod
 
 ## 12. หลักการ
+⚠️ `sheets_service.py` ถูกแตะใน Sprint 2 (`cancel_booking_in_sheets`) โดยได้รับอนุมัติจาก Human Lead
+⇒ contract ข้อ 5 ถูกยกเว้นเฉพาะฟังก์ชันนี้ ไม่ใช่ทั้งไฟล์ · Apps Script ยังไม่รองรับ `action: "cancel"`
+
 ห้ามบอกสำเร็จถ้าเขียนไม่จริง · ดูโค้ดจริงก่อนสรุป · เสนอ 2 ทางแล้วให้เลือก · commit conventional + body อธิบาย root cause
 
 ## 13. Phase 2 Sprint 1 (ค้าง — ทำต่อ session หน้า)
@@ -107,3 +113,19 @@ Blocker ก่อนมี PII จริงบน prod:
 ข้อควรระวังที่เจอตอนทำ:
 - `PRAGMA foreign_keys` เป็น per-connection ไม่ติดกับไฟล์
 - `strftime('%f')` ละเอียดแค่ ms ⇒ VIEW ใช้ MAX(rowid) ไม่ใช่ MAX(timestamp)
+
+## 14. Sprint 2 — ยกเลิกนัด (ทำแล้ว 2 ธ.ค. 2026)
+commits: `bf4acc3` (db + sheets) · `1e16ef7` (ai_agent + test_cancel)
+
+พฤติกรรมใหม่:
+- `bookings.status` เพิ่มค่า `cancelled` — แถวไม่ถูกลบ (append-only ฝั่ง ledger, แถว bookings เก็บไว้กระทบยอด)
+- `_slot_taken` กรอง `status != 'cancelled'` ⇒ ยกเลิกแล้วช่องว่างจริง (เดิมช่องถูกบล็อกตลอด)
+- `claim_booking` เจอแถว `cancelled` → เปิดใหม่เป็น `pending_sync` หลังเช็กช่องว่างก่อน (กัน double-book)
+- `_cancel_booking` ยกเลิก **นัดใกล้วันที่สุดในอนาคต** ของ user (ไม่ใช้ draft) — 1 user 1 นัดที่ active
+- ชีตล้มเหลว = แจ้งแอดมิน `_MSG_CANCEL_SHEET_FAIL` ให้ลบแถวเอง แต่ลูกค้ายังได้ข้อความยกเลิกสำเร็จ
+
+ยังไม่ทำ / ข้อจำกัด:
+1. Apps Script ยังไม่รองรับ `action: "cancel"` ⇒ บน prod ชีตยังมีแถวค้างจนแอดมินลบมือ (ทุกครั้งจะได้ alert)
+2. ยกเลิกได้เฉพาะนัดที่ `booking_date >= วันนี้` (UTC) — นัดวันนี้ตามเวลาไทยอาจยกเลิกไม่ได้ถ้า UTC ยังเป็นเมื่อวาน
+3. ไม่มีการยืนยันก่อนยกเลิก (ลูกค้าพิมพ์ "ยกเลิก" = ยกเลิกทันที) — เสี่ยงยกเลิกผิดนัด
+4. `cancel_booking` เลือกจาก `user_id` เท่านั้น ⇒ ถ้าผู้ใช้มีหลายนัด จะยกเลิกนัดแรกเสมอ ระบุเจาะจงไม่ได้
