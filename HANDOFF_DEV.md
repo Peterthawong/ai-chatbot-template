@@ -75,12 +75,23 @@ recap พึ่งป้ายในข้อความ (ขาดป้าย
 `SLOT_BLOCKED` flag กัน `_ensure_draft` กู้ draft ที่โดนปฏิเสธ · ledger `appointment_commits` +
 trigger append-only + `append_commit()` + VIEW · `PRAGMA foreign_keys=ON`
 
-ยังไม่ทำ:
-1. `SHADOW_COMMITS` ยังไม่มีโค้ดอ่าน — ต่อที่ `_commit_booking` หลัง `claim_booking`
-   (try/except → `logger.error` + counter ห้ามกระทบคำตอบลูกค้า)
-2. `stream_id` ยังไม่มี — แนะนำ uuid4 ตอน CREATE + ตาราง map `booking_uid → appointment_id`
-   เพราะ `booking_uid = sha256(...date...time)` เปลี่ยนเมื่อเลื่อนนัด
-3. capacity > 1 ยังไม่รองรับ — เช็คเวลาเท่ากันเป๊ะ จอง 10:00 (60 น.) กับ 10:30 ไม่บล็อก
+ทำแล้ว Sprint 1 ข้อ 1+2: `db.stream_id_for(shop_id, user_id)` คืน uuid4 เก็บใน kv_state
+namespace `appointment_stream` (1 ผู้ใช้ 1 stream) · `_shadow_commits_enabled()` อ่าน
+`SHADOW_COMMITS` ตอนเรียก ไม่ใช่ตอน import · `_shadow_commit_row()` append ledger หลัง `claim_booking`
+(new→CREATE / retry→RESCHEDULE / slot_taken→SHADOW_VALIDATION · actor_type=ai · rag_source_ids=[])
+try/except = `logger.error` + `_SHADOW_COMMITS_COUNTER` · ไม่แตะ `_MSG_*` และลำดับ return เดิม
+ผลเทสต์: test_commits 26 checks (18 เดิม + 8 ใหม่) · 7 ไฟล์เทสต์เขียวทั้งหมด
+
+ยังไม่ทำ / ข้อจำกัดที่ยอมรับ (Sprint 1):
+1. ผู้ใช้คนเดียวจอง 2 บริการต่างวัน = stream เดียว (ยอมรับได้เพราะ draft ต่อ session มีตัวเดียว)
+   · kv_state `appointment_stream` ไม่มี TTL — `prune_state()` ไม่แตะ namespace นี้ stream จึงอยู่ตลอด
+2. `retry` ≠ "เลื่อนนัด": `booking_uid` hash date+time ⇒ เลื่อนนัดได้ uid ใหม่ ⇒ `claim_booking` คืน
+   `new` ไม่ใช่ `retry` ⇒ แถวที่ 2 append เป็น CREATE บน stream เดิม (lineage ยังต่อเพราะ stream อิง
+   (shop,user) แต่ action ไม่ตรงความหมาย) · ของจริงต้องมีตาราง map booking_uid → appointment_id
+3. `slot_taken` เขียน ledger แม้ `claim_booking` ยังไม่ INSERT แถว books (ตั้งใจ = เก็บร่องรอยการปฏิเสธ)
+4. log "shadow commits enabled=" ออกทุกครั้งที่ `_commit_booking` ถูกเรียก ไม่ใช่ตอน start
+   (ai_agent ไม่มี startup hook, main.py อยู่นอก scope) · `_SHADOW_COMMITS_COUNTER` อยู่ RAM ไม่มีใครอ่าน
+5. capacity > 1 ยังไม่รองรับ — เช็คเวลาเท่ากันเป๊ะ จอง 10:00 (60 น.) กับ 10:30 ไม่บล็อก
    ต้องมีตาราง `services` + `duration_min` ก่อน
 
 Blocker ก่อนมี PII จริงบน prod:
