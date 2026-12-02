@@ -1,6 +1,8 @@
 # DEV HANDOFF — AI Chatbot Template (LINE OA multi-tenant)
 
-อัปเดต: 2 ธ.ค. 2026 · ทุก commit push แล้วถึง `a69bfe9` (origin/main ตรงกับ local) · guard FB-04/07 + alert body (23d4a4e, 1e704ae) ขึ้น prod แล้ว · Phase 2 Sprint 1: slot check ห้องเดียว + ledger append-only (2065182) — ดู §13
+อัปเดต: 2 ธ.ค. 2026 (session 2) · ทุก commit push แล้วถึง `d8e92a5` (origin/main ตรงกับ local ก่อน commit เอกสารนี้)
+Phase 2 Sprint 1 ข้อ 1+2 ทำแล้ว + shadow เปิดบน prod (`SHADOW_COMMITS=1`) — ดู §13 · Sprint 2 ยกเลิกนัดทำแล้ว — ดู §14
+รอบ session 2: ผลทดสอบ prod + ข้อควรระวัง — ดู §15
 
 ## 0. ก่อนแตะ
 Repo github.com/Peterthawong/ai-chatbot-template · Prod clinic-ai-bot-tl6x.onrender.com
@@ -9,7 +11,9 @@ Repo github.com/Peterthawong/ai-chatbot-template · Prod clinic-ai-bot-tl6x.onre
 
 ## 1. ไฟล์ + เทสต์
 main.py webhook/health/rate limit · ai_agent.py prompt+booking+memory · db.py SQLite · sheets_service.py Apps Script · config.py env ต่อร้าน
-เทสต์: test_booking 73 (+slot 5, bad-time 3) · test_db_slot 8 · test_commits 18
+เทสต์ (9 ไฟล์ รันด้วย `python xxx.py` ทีละไฟล์): test_booking 73 · test_cancel 15 · test_commits 26
+test_health 9 · test_db_slot 8 · test_config/test_confirm/test_dates/test_guard (ALL OK / FAILED: 0)
+เลข "11 ไฟล์ / 191 checks" ที่เคยเขียนในเอกสารเก่าไม่ตรงกับของจริง — ของจริงคือ 9 ไฟล์ตามข้างบน
 
 ## 2. Flow จอง
 ยกเลิก: แท็ก `[CANCEL_BOOKING]` → `_cancel_booking()` → `db.cancel_booking()` (นัดใกล้วันที่สุดของ user)
@@ -68,9 +72,14 @@ FB-01/02/03/10/12 = งานโครงสร้าง (queue, healthcheck, to
 ## 10. บั๊กเล็กค้าง
 `_MSG_NO_DRAFT` พิมพ์ผิด "รบวน"→"กรุณา" · `_ensure_draft` log ซ้ำ 2 บรรทัด (494 + 505) · `_guard_mode` คืนค่าดิบ ทำให้ log เป็น `mode=banana` (cosmetic)
 `_MSG_BAD_DATE_CUSTOMER` ไม่มี "พ.ศ." = อาจไม่ใช่บั๊ก เพราะ `%(today)s` มาจาก `_thai_date_text` ที่มี พ.ศ. อยู่แล้ว
+โมเดลตอบเองว่า "น้องเอมบันทึกคิวเรียบร้อยแล้วค่ะ" ทั้งที่ยังไม่กดยืนยันและยังไม่มีการ commit (เห็น 3 ครั้งบน prod
+2 ธ.ค. 2026) · ลูกค้าจริงจะเชื่อว่าจองแล้วทั้งที่ไม่มีนัด · ยังไม่แตะ prompt ตาม contract — ต้องตัดสินใจว่าจะดักที่ output
+หรือแก้ prompt · `push_sent` ใน `/health` ชื่อหลอก อ่านผิดง่าย (จริง = จำนวน push หาแอดมิน ไม่ใช่ครั้งที่เขียนชีต)
 
 ## 11. ความเสี่ยงเปิด
-recap พึ่งป้ายในข้อความ (ขาดป้าย=ถามใหม่ ไม่บันทึกมั่ว) · KNOWLEDGE_CACHE/rate limit อยู่ RAM · `--workers 1` เท่านั้น · ไม่มี PDPA consent · ไม่มี route `/health` เลย (main.py:81 = `/`, main.py:268 = `/health/{shop_id}`) — root `/` ตอบ `status: ok` แต่ไม่บอก commit SHA — ดูของจริงได้จาก `commits_total` กับ `shadow_commits_*` ใน `/health/{shop_id}` เท่านั้น · guard พึ่ง keyword ล้วน · alert body ต่อท้ายแล้วแต่ยังไม่ทดสอบบน prod
+recap พึ่งป้ายในข้อความ (ขาดป้าย=ถามใหม่ ไม่บันทึกมั่ว) · KNOWLEDGE_CACHE/rate limit อยู่ RAM · `--workers 1` เท่านั้น · ไม่มี PDPA consent · ไม่มี route `/health` เลย (main.py:81 = `/`, main.py:268 = `/health/{shop_id}`) — root `/` ตอบ `status: ok` แต่ไม่บอก commit SHA — ดูของจริงได้จาก `commits_total` กับ `shadow_commits_*` ใน `/health/{shop_id}` เท่านั้น · guard พึ่ง keyword ล้วน · alert body ต่อท้ายแล้วแต่ยังไม่ทดสอบบน prod · ยังไม่ยืนยันว่า Render มี persistent disk
+(`db.py:_resolve_db_path` ใช้ `/data/bookings.db` ถ้ามี dir ไม่งั้น `bookings.db` ใน container ⇒ ledger อาจหายทุก redeploy
+วิธีเช็ก: จด `commits_total` แล้ว redeploy เทียบ — ยังไม่ได้ทดสอบ)
 
 ## 12. หลักการ
 ⚠️ `sheets_service.py` ถูกแตะใน Sprint 2 (`cancel_booking_in_sheets`) โดยได้รับอนุมัติจาก Human Lead
@@ -78,7 +87,7 @@ recap พึ่งป้ายในข้อความ (ขาดป้าย
 
 ห้ามบอกสำเร็จถ้าเขียนไม่จริง · ดูโค้ดจริงก่อนสรุป · เสนอ 2 ทางแล้วให้เลือก · commit conventional + body อธิบาย root cause
 
-## 13. Phase 2 Sprint 1 (ค้าง — ทำต่อ session หน้า)
+## 13. Phase 2 Sprint 1 (ข้อ 1+2 ทำแล้ว · ข้อ 3 capacity ค้าง)
 ทำแล้ว (commit 2065182): slot check ห้องเดียว · `_MSG_SLOT_TAKEN_*` · `_MSG_BAD_TIME_CUSTOMER` ·
 `SLOT_BLOCKED` flag กัน `_ensure_draft` กู้ draft ที่โดนปฏิเสธ · ledger `appointment_commits` +
 trigger append-only + `append_commit()` + VIEW · `PRAGMA foreign_keys=ON`
@@ -88,7 +97,7 @@ namespace `appointment_stream` (1 ผู้ใช้ 1 stream) · `_shadow_commi
 `SHADOW_COMMITS` ตอนเรียก ไม่ใช่ตอน import · `_shadow_commit_row()` append ledger หลัง `claim_booking`
 (new→CREATE / retry→RESCHEDULE / slot_taken→SHADOW_VALIDATION · actor_type=ai · rag_source_ids=[])
 try/except = `logger.error` + `_SHADOW_COMMITS_COUNTER` · ไม่แตะ `_MSG_*` และลำดับ return เดิม
-ผลเทสต์: test_commits 26 checks (18 เดิม + 8 ใหม่) · 7 ไฟล์เทสต์เขียวทั้งหมด
+ผลเทสต์: test_commits 26 checks (18 เดิม + 8 ใหม่) · 9 ไฟล์เทสต์เขียวทั้งหมด (หลัง Sprint 2 เพิ่ม test_cancel 15 + test_health 9)
 
 ยังไม่ทำ / ข้อจำกัดที่ยอมรับ (Sprint 1):
 1. ผู้ใช้คนเดียวจอง 2 บริการต่างวัน = stream เดียว (ยอมรับได้เพราะ draft ต่อ session มีตัวเดียว)
@@ -129,3 +138,26 @@ commits: `bf4acc3` (db + sheets) · `1e16ef7` (ai_agent + test_cancel)
 2. ยกเลิกได้เฉพาะนัดที่ `booking_date >= วันนี้` (UTC) — นัดวันนี้ตามเวลาไทยอาจยกเลิกไม่ได้ถ้า UTC ยังเป็นเมื่อวาน
 3. ไม่มีการยืนยันก่อนยกเลิก (ลูกค้าพิมพ์ "ยกเลิก" = ยกเลิกทันที) — เสี่ยงยกเลิกผิดนัด
 4. `cancel_booking` เลือกจาก `user_id` เท่านั้น ⇒ ถ้าผู้ใช้มีหลายนัด จะยกเลิกนัดแรกเสมอ ระบุเจาะจงไม่ได้
+
+## 15. บันทึกรอบ session 2 (2 ธ.ค. 2026)
+
+ทำในรอบนี้ (commit ขึ้น origin ครบ):
+`7d2e0c9` stream_id + shadow commits · `0f173b2` §13 docs · `aabbe66` แก้คำผิดเรื่อง /health · `f10f922` health metrics
++ startup log · `f70399b` test_health 9 · `e281ad8` §4/§11/§13 docs · `bf4acc3` cancel ใน db + sheets · `1e16ef7` cancel ใน ai_agent
++ test_cancel 15 · `d8e92a5` §2/§12/§14 docs
+
+พิสูจน์บน prod `default` (ร้านเดโม ไม่มีข้อมูลลูกค้าจริง):
+- `/health/default` มี field ใหม่ 4 ตัว ⇒ โค้ดถึง prod จริง (ก่อนหน้านี้ยืนยันจากภายนอกไม่ได้เลย)
+- จองใหม่ 1 ครั้ง → `shadow_commits_ok:1` `commits_total:1` `push_sent:1` `pending_sync:0`
+- จองซ้ำ (dedupe) → ตัวเลขไม่ขยับ ⇒ `duplicate_synced` return ก่อนถึงชีตและก่อนถึง ledger
+- ช่องเต็ม (slot_taken) → `ok:3` `total:3` `push_sent:3` ⇒ ledger ได้ `SHADOW_VALIDATION` และชีตไม่ถูกยิง
+- ยังไม่ทดสอบบน prod: flow ยกเลิก (ใหม่ทั้งหมด) · capacity > 1
+
+ข้อควรระวังที่เจอตอนทดสอบ (อย่าลืม):
+- `push_sent` = จำนวน push หาแอดมิน (main.py:99/190/459/480) ไม่ใช่ตัวชี้วัดการเขียนชีต — อ่านผิดรอบหนึ่งแล้ว
+- `commits_total` เป็นยอดรวมทุกร้าน ไม่แยกต่อร้าน (ดู §13 ข้อ 6)
+- `GET /health` คืน 404 เป็นพฤติกรรมถูก — route คือ `/` (main.py:81) และ `/health/{shop_id}` (main.py:268)
+- `/refresh` กับ `/reload` = ล้าง `KNOWLEDGE_CACHE` เท่านั้น (main.py:407) ไม่แตะ booking state · ใช้ได้เฉพาะ `admin_ids`
+- ไม่มีคำสั่งในแชทที่ล้าง `pending_booking`/`chat_history`/`slot_blocked` ⇒ เริ่มทดสอบใหม่ = ใช้ LINE account ใหม่
+  หรือ restart service (ถ้าไม่มี persistent disk จะล้าง DB ทั้งหมดพร้อมหลักฐาน)
+- ไฟล์ `patch_*.py` ค้างใน workdir 12 ไฟล์ (untracked) · ห้าม `git add .` · ควรพิจารณาใส่ `.gitignore` (ยังไม่ทำ)
