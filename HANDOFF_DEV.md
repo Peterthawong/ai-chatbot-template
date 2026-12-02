@@ -26,6 +26,8 @@ DB = source of truth, ชีต = ปลายทาง (ชีตล่มค�
 
 ## 4. Env ใหม่
 Phase 2: `SHADOW_COMMITS`=0 (โค้ดอ่านแล้วผ่าน `_shadow_commits_enabled()` · ปิดอยู่บน prod) · `COMMITS_RULES_VERSION`=2026-12-02.1
+`/health/{shop_id}` เพิ่ม: `shadow_commits_enabled` · `shadow_commits_ok` · `shadow_commits_error` · `commits_total` — อ่านพลาดคืน -1
+log `shadow commits enabled=0/1` ออกตอน startup (main.py:341) แล้ว ไม่ใช่ต่อการจอง
 `CUSTOMER_MEMORY_DAYS`=7 · `CUSTOMER_MEMORY_MAX_DAYS`=365
 `PRICE_GUARD_MODE`=warn · `MEDICAL_GUARD_MODE`=block — `off|warn|block` อ่านตอนเรียก ไม่ใช่ตอน import
 
@@ -65,7 +67,7 @@ FB-01/02/03/10/12 = งานโครงสร้าง (queue, healthcheck, to
 `_MSG_BAD_DATE_CUSTOMER` ไม่มี "พ.ศ." = อาจไม่ใช่บั๊ก เพราะ `%(today)s` มาจาก `_thai_date_text` ที่มี พ.ศ. อยู่แล้ว
 
 ## 11. ความเสี่ยงเปิด
-recap พึ่งป้ายในข้อความ (ขาดป้าย=ถามใหม่ ไม่บันทึกมั่ว) · KNOWLEDGE_CACHE/rate limit อยู่ RAM · `--workers 1` เท่านั้น · ไม่มี PDPA consent · ไม่มี route `/health` เลย (main.py:81 = `/`, main.py:268 = `/health/{shop_id}`) — root `/` ตอบ `status: ok` แต่ไม่บอก commit SHA จึงยืนยัน deploy จากภายนอกไม่ได้ · guard พึ่ง keyword ล้วน · alert body ต่อท้ายแล้วแต่ยังไม่ทดสอบบน prod
+recap พึ่งป้ายในข้อความ (ขาดป้าย=ถามใหม่ ไม่บันทึกมั่ว) · KNOWLEDGE_CACHE/rate limit อยู่ RAM · `--workers 1` เท่านั้น · ไม่มี PDPA consent · ไม่มี route `/health` เลย (main.py:81 = `/`, main.py:268 = `/health/{shop_id}`) — root `/` ตอบ `status: ok` แต่ไม่บอก commit SHA — ดูของจริงได้จาก `commits_total` กับ `shadow_commits_*` ใน `/health/{shop_id}` เท่านั้น · guard พึ่ง keyword ล้วน · alert body ต่อท้ายแล้วแต่ยังไม่ทดสอบบน prod
 
 ## 12. หลักการ
 ห้ามบอกสำเร็จถ้าเขียนไม่จริง · ดูโค้ดจริงก่อนสรุป · เสนอ 2 ทางแล้วให้เลือก · commit conventional + body อธิบาย root cause
@@ -89,10 +91,12 @@ try/except = `logger.error` + `_SHADOW_COMMITS_COUNTER` · ไม่แตะ `_
    `new` ไม่ใช่ `retry` ⇒ แถวที่ 2 append เป็น CREATE บน stream เดิม (lineage ยังต่อเพราะ stream อิง
    (shop,user) แต่ action ไม่ตรงความหมาย) · ของจริงต้องมีตาราง map booking_uid → appointment_id
 3. `slot_taken` เขียน ledger แม้ `claim_booking` ยังไม่ INSERT แถว books (ตั้งใจ = เก็บร่องรอยการปฏิเสธ)
-4. log "shadow commits enabled=" ออกทุกครั้งที่ `_commit_booking` ถูกเรียก ไม่ใช่ตอน start
-   (main.py:341 มี `@app.on_event("startup")` อยู่แล้ว — ย้าย log ไปตอน start ได้ ถ้าอนุญาตให้แตะ main.py) · `_SHADOW_COMMITS_COUNTER` อยู่ RAM ไม่มีใครอ่าน
+4. log `shadow commits enabled=0/1` ย้ายไปออกตอน startup (main.py:341) แล้ว — เดิมออกทุกครั้งที่จอง
+   · `_SHADOW_COMMITS_COUNTER` (ok/error) อยู่ RAM restart แล้วเป็น 0 แต่อ่านได้ผ่าน `/health/{shop_id}` ตอนนี้
 5. capacity > 1 ยังไม่รองรับ — เช็คเวลาเท่ากันเป๊ะ จอง 10:00 (60 น.) กับ 10:30 ไม่บล็อก
    ต้องมีตาราง `services` + `duration_min` ก่อน
+6. `commits_total` เป็นยอดรวมทั้ง 2 ร้าน — `appointment_commits` ไม่มีคอลัมน์ `shop_id`
+   แยกต่อร้านไม่ได้จนกว่าจะเพิ่ม column หรือ map ผ่าน kv_state `appointment_stream` (key = shop|user)
 
 Blocker ก่อนมี PII จริงบน prod:
 - append-only trigger ห้าม DELETE ⇒ PDPA ลบข้อมูลรายคนทำไม่ได้ ต้องเลือก
