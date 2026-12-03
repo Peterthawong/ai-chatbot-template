@@ -1,6 +1,6 @@
 # DEV HANDOFF — AI Chatbot Template (LINE OA multi-tenant)
 
-อัปเดต: 3 ธ.ค. 2026 (session 3) · origin/main = `863e4d3` · commit ที่ยังไม่ push ดู `git log origin/main..HEAD`
+อัปเดต: 3 ธ.ค. 2026 (session 3) · สถานะ push ดู `git status -sb` (contract ข้อ 10: ห้ามจด SHA/จำนวนที่เปลี่ยนได้)
 Session 3: duration-aware slot + capacity > 1 ทำแล้ว (`services` table, `DEFAULT_SERVICE_MINUTES`, `SHOP_CAPACITY`) — ดู §17
 Phase 2 Sprint 1 ข้อ 1+2 ทำแล้ว + shadow เปิดบน prod (`SHADOW_COMMITS=1`) — ดู §13 · Sprint 2 ยกเลิกนัดทำแล้ว — ดู §14
 FB-04/07 booking claim guard ทำแล้ว (`BOOKING_CLAIM_GUARD_MODE`=block) แต่ **ยังไม่เคย trip บน prod** — ดู §16
