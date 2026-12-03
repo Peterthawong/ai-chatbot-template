@@ -377,6 +377,30 @@ def get_booking(uid: str):
         return dict(row) if row else None
 
 
+def list_bookings(shop_id: str, include_cancelled: bool = False, limit: int = 200) -> list:
+    """Return a shop's bookings, newest first, for the admin views.
+
+    limit is clamped to 1..1000 and anything unparseable falls back to the
+    default, so a bad query string cannot dump the whole table. Cancelled rows
+    are hidden unless include_cancelled is true.
+    """
+    try:
+        max_rows = int(limit)
+    except (TypeError, ValueError):
+        max_rows = 200
+    if max_rows <= 0:
+        max_rows = 200
+    elif max_rows > 1000:
+        max_rows = 1000
+    sql = "SELECT * FROM bookings WHERE shop_id = ?"
+    if not include_cancelled:
+        sql += " AND status != 'cancelled'"
+    sql += " ORDER BY booking_date DESC, booking_time DESC LIMIT ?"
+    with _connect() as conn:
+        rows = conn.execute(sql, (str(shop_id).lower(), max_rows)).fetchall()
+        return [dict(row) for row in rows]
+
+
 _MISSING = object()
 
 

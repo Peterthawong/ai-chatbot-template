@@ -1,11 +1,13 @@
 import asyncio
+import csv
+import io
 import logging
 import os
 import secrets
 import time
 
 from fastapi import FastAPI, Request, HTTPException
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from linebot.v3 import WebhookParser
 from linebot.v3.exceptions import InvalidSignatureError
 from linebot.v3.messaging import (
@@ -264,6 +266,56 @@ async def resync_pending(shop_id: str, request: Request, limit: int = 20):
         "remaining": db.pending_count(shop_id.lower()),
         "details": details,
     }
+
+
+CSV_BOOKING_FIELDS = (
+    "booking_date",
+    "booking_time",
+    "customer_name",
+    "phone",
+    "service_name",
+    "status",
+    "note",
+)
+
+
+@app.get("/admin/{shop_id}/bookings")
+async def admin_bookings(
+    shop_id: str,
+    request: Request,
+    include_cancelled: bool = False,
+    limit: int = 200,
+):
+    _require_admin_key(request)
+    rows = await asyncio.to_thread(
+        db.list_bookings, shop_id, include_cancelled, limit
+    )
+    return {"shop_id": shop_id.lower(), "count": len(rows), "bookings": rows}
+
+
+@app.get("/admin/{shop_id}/bookings.csv")
+async def admin_bookings_csv(
+    shop_id: str,
+    request: Request,
+    include_cancelled: bool = False,
+    limit: int = 200,
+):
+    _require_admin_key(request)
+    rows = await asyncio.to_thread(
+        db.list_bookings, shop_id, include_cancelled, limit
+    )
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=CSV_BOOKING_FIELDS, extrasaction="ignore")
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({name: row.get(name, "") for name in CSV_BOOKING_FIELDS})
+    return Response(
+        content="\ufeff" + buffer.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="%s-bookings.csv"' % shop_id.lower()
+        },
+    )
 
 
 @app.get("/health/{shop_id}")
