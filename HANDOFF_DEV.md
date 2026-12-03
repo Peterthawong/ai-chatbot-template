@@ -1,6 +1,6 @@
 # DEV HANDOFF — AI Chatbot Template (LINE OA multi-tenant)
 
-อัปเดต: 3 ธ.ค. 2026 (session 3) · local มี 3 commit ค้าง push ถึง `a156ccd` (origin/main ยังอยู่ที่ `9c272ed`)
+อัปเดต: 3 ธ.ค. 2026 (session 3) · origin/main = `863e4d3` · commit ที่ยังไม่ push ดู `git log origin/main..HEAD`
 Session 3: duration-aware slot + capacity > 1 ทำแล้ว (`services` table, `DEFAULT_SERVICE_MINUTES`, `SHOP_CAPACITY`) — ดู §17
 Phase 2 Sprint 1 ข้อ 1+2 ทำแล้ว + shadow เปิดบน prod (`SHADOW_COMMITS=1`) — ดู §13 · Sprint 2 ยกเลิกนัดทำแล้ว — ดู §14
 FB-04/07 booking claim guard ทำแล้ว (`BOOKING_CLAIM_GUARD_MODE`=block) แต่ **ยังไม่เคย trip บน prod** — ดู §16
@@ -34,7 +34,7 @@ DB = source of truth, ชีต = ปลายทาง (ชีตล่มค�
 ห้าม `DICT[k]["x"]=y` — ต้อง get → แก้ → set กลับ
 
 ## 4. Env ใหม่
-Phase 2: `SHADOW_COMMITS`=0 (โค้ดอ่านแล้วผ่าน `_shadow_commits_enabled()` · ปิดอยู่บน prod) · `COMMITS_RULES_VERSION`=2026-12-02.1
+Phase 2: `SHADOW_COMMITS`=1 บน prod (เปิดจริง 3 ธ.ค. 2026 · ยืนยันด้วย `/health` คืน `shadow_commits_enabled: 1`) · `COMMITS_RULES_VERSION`=2026-12-02.1
 `/health/{shop_id}` เพิ่ม: `shadow_commits_enabled` · `shadow_commits_ok` · `shadow_commits_error` · `commits_total` — อ่านพลาดคืน -1
 log `shadow commits enabled=0/1` ออกตอน startup (main.py:341) แล้ว ไม่ใช่ต่อการจอง
 `CUSTOMER_MEMORY_DAYS`=7 · `CUSTOMER_MEMORY_MAX_DAYS`=365
