@@ -1,7 +1,7 @@
 # DEV HANDOFF — AI Chatbot Template (LINE OA multi-tenant)
 
 อัปเดต: 3 ธ.ค. 2026 (session 4) · สถานะ push ดู `git status -sb` (contract ข้อ 10: ห้ามจด SHA/จำนวนที่เปลี่ยนได้)
-Session 4: เติม `services` ได้แล้วด้วย `set_service_duration.py` — ต้องรันบน host ที่ถือ DB (ดู §18) · `BOOKING_SINK=db` (ดู §20)
+Session 4: เติม `services` ได้แล้วด้วย `set_service_duration.py` — ต้องรันบน host ที่ถือ DB (ดู §18) · `BOOKING_SINK=db` (ดู §20) · admin bookings JSON/CSV (ดู §21)
 Session 3: duration-aware slot + capacity > 1 ทำแล้ว (`services` table, `DEFAULT_SERVICE_MINUTES`, `SHOP_CAPACITY`) — ดู §17
 Phase 2 Sprint 1 ข้อ 1+2 ทำแล้ว + shadow เปิดบน prod (`SHADOW_COMMITS=1`) — ดู §13 · Sprint 2 ยกเลิกนัดทำแล้ว — ดู §14
 FB-04/07 booking claim guard ทำแล้ว (`BOOKING_CLAIM_GUARD_MODE`=block) แต่ **ยังไม่เคย trip บน prod** — ดู §16
@@ -308,3 +308,22 @@ commits: `6ca4345` (duration) · `a156ccd` (capacity) · `b1889c1` (.gitignore) 
 - prod ยังไม่ตั้ง `BOOKING_SINK` ⇒ ยังทำงานแบบ `sheets`
 - `/admin/{shop_id}/resync` ไม่รู้จักโหมด db — ในโหมด db ไม่ควรมีแถว `pending_sync` อยู่แล้ว
 - `BOOKING_SINK=db` ไม่ได้ปิดการเขียน ledger/shadow commit — ยังทำงานเหมือนเดิม
+
+## 21. Session 4 — admin bookings view: JSON + CSV
+`GET /admin/{shop_id}/bookings` (JSON) · `GET /admin/{shop_id}/bookings.csv` (CSV)
+auth ด้วย `_require_admin_key` ตัวเดิม (ไม่สร้าง auth ใหม่) · เรียก `db.list_bookings` ผ่าน `asyncio.to_thread`
+
+- query: `include_cancelled` (default false) · `limit` (default 200, clamp 1–1000, ค่าแปลก → 200)
+- JSON: `{"shop_id": ..., "count": n, "bookings": [...]}` · bookings = `SELECT *` ทุกคอลัมน์ เรียง `booking_date DESC, booking_time DESC`
+- CSV: 7 คอลัมน์ (booking_date, booking_time, customer_name, phone, service_name, status, note) ·
+  `text/csv; charset=utf-8` · BOM (`\ufeff`) นำหน้าให้ Excel อ่านไทยถูก ·
+  `Content-Disposition: attachment; filename="{shop_id}-bookings.csv"`
+- ไม่มีแถว = `{"count": 0, "bookings": []}` (ไม่ throw) · ไม่มี endpoint เขียน/แก้ข้อมูล
+
+ข้อจำกัด (อย่าลบ):
+- prod ยังไม่ตั้ง `ADMIN_API_KEY` (`admin_auth: disabled`) ⇒ endpoint คืน 403 จนกว่าจะตั้ง + restart (main.py อ่านตอน import)
+- **key เดียวใช้ได้ทุก shop** ⇒ ร้าน A เปิดดูคิวของร้าน B ได้ ถ้ามีหลายร้านบน service เดียวต้องแยก key ต่อร้านก่อนใช้จริง
+- JSON/CSV มี PII (ชื่อ/เบอร์) ⇒ PDPA ยังไม่ทำ · ใครถือ key เห็นข้อมูลลูกค้าทั้งหมด
+- JSON คืนทุกคอลัมน์ของ `bookings` (รวม booking_uid/user_id/attempts/last_error) — ถ้าจะแคบลงต้องระบุ field เอง
+- ไม่มี pagination (LIMIT สูงสุด 1000) และไม่มี filter ตามวันที่/สถานะอื่น
+- CSV ยังไม่ sanitize formula injection: ค่าที่ขึ้นต้นด้วย `=` `+` `-` `@` อาจถูก Excel ตีความเป็นสูตร
