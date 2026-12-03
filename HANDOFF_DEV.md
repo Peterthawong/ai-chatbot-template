@@ -91,8 +91,9 @@ FB-01/02/03/10/12 = งานโครงสร้าง (queue, healthcheck, to
 **แก้ไม่ได้ด้วย token ใน `_guard_risky_reply` เพราะประโยคนี้เป็นคำตอบปกติเมื่อมี draft จริง** — `_guard_risky_reply(text)`
 เป็น text-only ไม่รู้จัก `PENDING_BOOKINGS` ⇒ ถ้าจะแก้ต้องส่ง `has_draft` เข้าไป (เปลี่ยน signature + call site + เทสต์)
 ตัดสินใจไว้: เก็บข้อมูลจาก prod ก่อน (ดูความถี่จริง) แล้วค่อยแก้ — ยังไม่แตะ design
-- `_cancel_booking` append ledger `CANCEL` แต่ **ไม่บวก `_SHADOW_COMMITS_COUNTER["ok"]`** (ต่างจาก `_commit_booking`)
-  ⇒ `shadow_commits_ok` ใช้วัดการยกเลิกไม่ได้ ต้องดู `commits_total` · เจอตอนเขียน runbook §19 (ยังไม่แก้)
+- ปิดแล้ว: `_cancel_booking` เคย append ledger `CANCEL` แต่ไม่บวก `_SHADOW_COMMITS_COUNTER["ok"]` (ต่างจาก `_commit_booking`)
+  ⇒ หลังยกเลิก `shadow_commits_ok` กับ `commits_total` drift กัน · แก้แล้ว session 4 (บวก ok + log `shadow cancel commit result=...`)
+  `test_cancel` ปัก 4 เส้นทาง: shadow on / shadow off / append raises / ไม่มีนัด
 
 ## 11. ความเสี่ยงเปิด
 guard ใหม่ `BOOKING_CLAIM_GUARD_MODE` จับได้เฉพาะ keyword ไทยล้วน ⇒ **fail-open** (ประโยคผันคำไม่ตรงรายการหลุด)
@@ -277,7 +278,8 @@ commits: `6ca4345` (duration) · `a156ccd` (capacity) · `b1889c1` (.gitignore) 
 3. อ่าน `/health/default` หลังจอง: `commits_total` ควร +1 (ledger CREATE) และ `shadow_commits_ok` +1
 4. ส่ง "ขอยกเลิกนัด" จากบัญชีเดิม → บอทตอบ `ยกเลิกนัดเรียบร้อยแล้วค่ะ` + สรุปนัด
 5. อ่าน `/health/default` หลังยกเลิก: `commits_total` +1 (ledger CANCEL) · `pending_sync` เท่าเดิม ·
-   **`shadow_commits_ok` ไม่ขยับ** (ดู §10) · `push_sent` +1 ถ้าแจ้งแอดมินสำเร็จ
+   `shadow_commits_ok` **+1 หลัง deploy fix session 4** (ถ้าเปิด shadow; ก่อน deploy ยังไม่ขยับ — ดู §10) ·
+   ตัวเลขนี้เป็น RAM รีเซ็ตทุก restart · `push_sent` +1 ถ้าแจ้งแอดมินสำเร็จ
 6. ดู log Render: `CANCEL_BOOKING tag received` → `booking cancelled uid=...` →
    `sheet cancel FAILED, admin must delete the row manually`
    (คาดว่า FAIL เพราะ Apps Script ยังไม่รองรับ `action: "cancel"` — §14 ข้อ 1)
