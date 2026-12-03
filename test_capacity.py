@@ -7,6 +7,7 @@ fd, path = tempfile.mkstemp(suffix=".db")
 os.close(fd)
 os.environ["BOOKING_DB_PATH"] = path
 os.environ.pop("DEFAULT_SERVICE_MINUTES", None)
+os.environ.pop("SHOP_CAPACITY", None)
 
 import db
 
@@ -140,6 +141,58 @@ check("duration_min = 0 rejected by CHECK", rejected)
 with db._connect() as conn:
     taken = db._slot_taken(conn, "shopA", "2026-12-10", "13:00")
 check("4-arg _slot_taken call still works", taken is True, taken)
+
+# --- SHOP_CAPACITY (phase 2) -------------------------------------------------
+os.environ.pop("SHOP_CAPACITY", None)
+_, st = booking("10:00", shop="capone", user="U1")
+_, st = booking("10:30", shop="capone", user="U2")
+check("cap default 1: 10:00 then 10:30 -> slot_taken", st == "slot_taken", st)
+
+os.environ["SHOP_CAPACITY"] = "2"
+_, st = booking("10:00", shop="captwo", user="U1")
+_, st = booking("10:30", shop="captwo", user="U2")
+check("cap 2: 10:00 then 10:30 -> new", st == "new", st)
+_, st = booking("10:15", shop="captwo", user="U3")
+check("cap 2: 10:15 overlaps 2 rows -> slot_taken", st == "slot_taken", st)
+
+os.environ["SHOP_CAPACITY"] = "3"
+_, st = booking("10:00", shop="capthree", user="U1")
+_, st = booking("10:30", shop="capthree", user="U2")
+_, st = booking("10:15", shop="capthree", user="U3")
+check("cap 3: 10:15 overlaps 2 rows -> new", st == "new", st)
+
+os.environ["SHOP_CAPACITY"] = "2"
+_, st = booking("10:00", shop="capedge", user="U1")
+_, st = booking("10:30", shop="capedge", user="U2")
+_, st = booking("11:00", shop="capedge", user="U3")
+check("cap 2: 11:00 overlaps only 1 -> new", st == "new", st)
+
+os.environ["SHOP_CAPACITY"] = "2"
+_, st = booking("10:00", shop="capreload", user="U1")
+_, st = booking("10:30", shop="capreload", user="U2")
+os.environ["SHOP_CAPACITY"] = "1"
+_, st = booking("11:00", shop="capreload", user="U3")
+check("cap 2 -> 1 without reload: 11:00 -> slot_taken", st == "slot_taken", st)
+
+os.environ["SHOP_CAPACITY"] = "banana"
+_, st = booking("10:00", shop="capbanana", user="U1")
+_, st = booking("10:30", shop="capbanana", user="U2")
+check("cap banana -> 1: 10:30 -> slot_taken", st == "slot_taken", st)
+
+os.environ["SHOP_CAPACITY"] = "0"
+_, st = booking("10:00", shop="capzero", user="U1")
+_, st = booking("10:30", shop="capzero", user="U2")
+zero_taken = st == "slot_taken"
+os.environ["SHOP_CAPACITY"] = "-5"
+_, st = booking("10:00", shop="capneg", user="U1")
+_, st = booking("10:30", shop="capneg", user="U2")
+neg_taken = st == "slot_taken"
+os.environ.pop("SHOP_CAPACITY", None)
+check(
+    "cap 0 and -5 fall back to 1 -> slot_taken",
+    zero_taken and neg_taken,
+    "%s/%s" % (zero_taken, neg_taken),
+)
 
 for suffix in ("", "-wal", "-shm"):
     try:

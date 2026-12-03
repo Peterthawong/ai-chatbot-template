@@ -225,6 +225,21 @@ def _service_minutes(conn, shop_id: str, service_name: str) -> int:
     return int(row[0])
 
 
+def _shop_capacity() -> int:
+    """How many bookings one shop can run at the same time.
+
+    Read on every call, not at import, so a shop can be retuned without a
+    redeploy. Anything unparseable or below one falls back to one room, which
+    is the behaviour before capacity existed.
+    """
+    raw = (os.getenv("SHOP_CAPACITY", "1") or "1").strip()
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return 1
+    return value if value > 0 else 1
+
+
 def _slot_taken(
     conn,
     shop_id: str,
@@ -232,15 +247,18 @@ def _slot_taken(
     booking_time: str,
     service_name: str | None = None,
 ) -> bool:
-    """True when [start, start + duration) overlaps any live booking that day.
+    """True when the shop has no room left for [start, start + duration).
 
-    Touching edges do not overlap: 10:00 + 60 min ends exactly at 11:00, so an
-    11:00 booking is free.
+    Every live booking that day whose interval overlaps is counted, and the
+    slot is taken once that count reaches SHOP_CAPACITY. Touching edges do not
+    overlap: 10:00 plus 60 minutes ends at 11:00, so 11:00 is free.
     """
     start = _hhmm_to_minutes(booking_time)
     if start is None:
         return False
     end = start + _service_minutes(conn, shop_id, service_name)
+    capacity = _shop_capacity()
+    overlaps = 0
     rows = conn.execute(
         "SELECT booking_time, service_name FROM bookings"
         " WHERE shop_id = ? AND booking_date = ? AND status != 'cancelled'",
@@ -252,7 +270,9 @@ def _slot_taken(
             continue
         other_end = other_start + _service_minutes(conn, shop_id, other_service)
         if start < other_end and other_start < end:
-            return True
+            overlaps += 1
+            if overlaps >= capacity:
+                return True
     return False
 
 
