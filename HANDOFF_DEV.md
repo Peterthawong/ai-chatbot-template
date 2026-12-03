@@ -91,6 +91,8 @@ FB-01/02/03/10/12 = งานโครงสร้าง (queue, healthcheck, to
 **แก้ไม่ได้ด้วย token ใน `_guard_risky_reply` เพราะประโยคนี้เป็นคำตอบปกติเมื่อมี draft จริง** — `_guard_risky_reply(text)`
 เป็น text-only ไม่รู้จัก `PENDING_BOOKINGS` ⇒ ถ้าจะแก้ต้องส่ง `has_draft` เข้าไป (เปลี่ยน signature + call site + เทสต์)
 ตัดสินใจไว้: เก็บข้อมูลจาก prod ก่อน (ดูความถี่จริง) แล้วค่อยแก้ — ยังไม่แตะ design
+- `_cancel_booking` append ledger `CANCEL` แต่ **ไม่บวก `_SHADOW_COMMITS_COUNTER["ok"]`** (ต่างจาก `_commit_booking`)
+  ⇒ `shadow_commits_ok` ใช้วัดการยกเลิกไม่ได้ ต้องดู `commits_total` · เจอตอนเขียน runbook §19 (ยังไม่แก้)
 
 ## 11. ความเสี่ยงเปิด
 guard ใหม่ `BOOKING_CLAIM_GUARD_MODE` จับได้เฉพาะ keyword ไทยล้วน ⇒ **fail-open** (ประโยคผันคำไม่ตรงรายการหลุด)
@@ -261,3 +263,25 @@ commits: `6ca4345` (duration) · `a156ccd` (capacity) · `b1889c1` (.gitignore) 
 - `services` ยังว่างบน prod ⇒ ทุกบริการใช้ 60 นาทีจาก fallback (ดู §17 ข้อ 3)
 
 เทสต์: `test_set_service` (parse/normalize/upsert/list/delete/fallback + exit code)
+
+## 19. รอพิสูจน์: ยกเลิกนัดบน prod (ยังไม่ได้ทำ · session 4)
+สถานะ: **ยังไม่พิสูจน์** — ต้องมีข้อความ LINE จริงจากบัญชีที่มีนัดล่วงหน้า ปลอม webhook ไม่ได้เพราะ
+`main.py` ตรวจ HMAC ด้วย `DEFAULT_LINE_CHANNEL_SECRET` (`WebhookParser.parse` → `InvalidSignatureError` = 400)
+และ secret อยู่บน Render เท่านั้น (ไม่มีใน repo หรือ history) · ไม่มี endpoint สำหรับเติม `services` เลย
+(มีแต่ `/admin/{shop_id}/resync` ที่ sync ชีต และต้องใช้ `ADMIN_API_KEY` ซึ่งยังไม่ตั้ง — `admin_auth: disabled`)
+
+ขั้นตอน (ทำจาก LINE ของจริง):
+1. อ่าน `/health/default` ก่อนจอง: จด `commits_total` · `pending_sync` · `push_sent` · `shadow_commits_ok`
+   (`curl -s https://clinic-ai-bot-tl6x.onrender.com/health/default`)
+2. จองนัดล่วงหน้าผ่านแชทด้วยบัญชี LINE ที่จะใช้ทดสอบ → ยืนยันจน `pending_sync: 0`
+3. อ่าน `/health/default` หลังจอง: `commits_total` ควร +1 (ledger CREATE) และ `shadow_commits_ok` +1
+4. ส่ง "ขอยกเลิกนัด" จากบัญชีเดิม → บอทตอบ `ยกเลิกนัดเรียบร้อยแล้วค่ะ` + สรุปนัด
+5. อ่าน `/health/default` หลังยกเลิก: `commits_total` +1 (ledger CANCEL) · `pending_sync` เท่าเดิม ·
+   **`shadow_commits_ok` ไม่ขยับ** (ดู §10) · `push_sent` +1 ถ้าแจ้งแอดมินสำเร็จ
+6. ดู log Render: `CANCEL_BOOKING tag received` → `booking cancelled uid=...` →
+   `sheet cancel FAILED, admin must delete the row manually`
+   (คาดว่า FAIL เพราะ Apps Script ยังไม่รองรับ `action: "cancel"` — §14 ข้อ 1)
+7. ยืนยันช่องว่างจริง: บัญชี LINE อีกบัญชีจองวัน/เวลาเดิม → ต้องจองได้ (`_slot_taken` กรอง `status != 'cancelled'`)
+
+ผ่านเมื่อ: ข้อ 4–7 ครบ · ถ้าข้อ 6 เป็น `sheet cancel ok` = Apps Script รองรับแล้ว ให้แก้ §14 ข้อ 1
+ข้อควรระวัง: ข้อ 2 ทำให้ `commits_total` ขยับก่อนแล้ว — จดก่อน/หลังทุกครั้ง อย่าใช้ค่าสัมบูรณ์จากเอกสาร (contract ข้อ 10)
