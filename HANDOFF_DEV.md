@@ -1,6 +1,7 @@
 # DEV HANDOFF — AI Chatbot Template (LINE OA multi-tenant)
 
-อัปเดต: 2 ธ.ค. 2026 (session 2) · ทุก commit push แล้วถึง `9c272ed` (origin/main ตรงกับ local) · workdir สะอาด
+อัปเดต: 3 ธ.ค. 2026 (session 3) · local มี 3 commit ค้าง push ถึง `a156ccd` (origin/main ยังอยู่ที่ `9c272ed`)
+Session 3: duration-aware slot + capacity > 1 ทำแล้ว (`services` table, `DEFAULT_SERVICE_MINUTES`, `SHOP_CAPACITY`) — ดู §17
 Phase 2 Sprint 1 ข้อ 1+2 ทำแล้ว + shadow เปิดบน prod (`SHADOW_COMMITS=1`) — ดู §13 · Sprint 2 ยกเลิกนัดทำแล้ว — ดู §14
 FB-04/07 booking claim guard ทำแล้ว (`BOOKING_CLAIM_GUARD_MODE`=block) แต่ **ยังไม่เคย trip บน prod** — ดู §16
 รอบ session 2: ผลทดสอบ prod + ข้อควรระวัง — ดู §15
@@ -12,9 +13,9 @@ Repo github.com/Peterthawong/ai-chatbot-template · Prod clinic-ai-bot-tl6x.onre
 
 ## 1. ไฟล์ + เทสต์
 main.py webhook/health/rate limit · ai_agent.py prompt+booking+memory · db.py SQLite · sheets_service.py Apps Script · config.py env ต่อร้าน
-เทสต์ (9 ไฟล์ รันด้วย `python xxx.py` ทีละไฟล์): test_booking 73 · test_cancel 15 · test_commits 26
-test_health 9 · test_guard 39 · test_db_slot 8 · test_config/test_confirm/test_dates (ALL OK / FAILED: 0)
-เลข "11 ไฟล์ / 191 checks" ที่เคยเขียนในเอกสารเก่าไม่ตรงกับของจริง — ของจริงคือ 9 ไฟล์ตามข้างบน
+เทสต์ (10 ไฟล์ รันด้วย `python xxx.py` ทีละไฟล์): test_booking 73 · test_cancel 15 · test_commits 26
+test_health 9 · test_guard 39 · test_capacity 27 · test_db_slot 8 · test_config/test_confirm/test_dates (ALL OK / FAILED: 0)
+เลข "11 ไฟล์ / 191 checks" ที่เคยเขียนในเอกสารเก่าไม่ตรงกับของจริง — ของจริงคือ 10 ไฟล์ตามข้างบน
 
 ## 2. Flow จอง
 ยกเลิก: แท็ก `[CANCEL_BOOKING]` → `_cancel_booking()` → `db.cancel_booking()` (นัดใกล้วันที่สุดของ user)
@@ -37,6 +38,7 @@ Phase 2: `SHADOW_COMMITS`=0 (โค้ดอ่านแล้วผ่าน `_
 `/health/{shop_id}` เพิ่ม: `shadow_commits_enabled` · `shadow_commits_ok` · `shadow_commits_error` · `commits_total` — อ่านพลาดคืน -1
 log `shadow commits enabled=0/1` ออกตอน startup (main.py:341) แล้ว ไม่ใช่ต่อการจอง
 `CUSTOMER_MEMORY_DAYS`=7 · `CUSTOMER_MEMORY_MAX_DAYS`=365
+`SHOP_CAPACITY`=1 · `DEFAULT_SERVICE_MINUTES`=60 — อ่านตอนเรียก ไม่ใช่ตอน import
 `PRICE_GUARD_MODE`=warn · `MEDICAL_GUARD_MODE`=block · `BOOKING_CLAIM_GUARD_MODE`=block
 ทั้งสามเป็น `off|warn|block` อ่านตอนเรียก ไม่ใช่ตอน import · ค่าที่ไม่รู้จักตกไปที่ default ของ guard นั้น
 (`_guard_mode` normalize แล้ว — เดิมคืนค่าดิบ ทำให้ log เป็น `mode=banana`)
@@ -102,7 +104,7 @@ recap พึ่งป้ายในข้อความ (ขาดป้าย
 
 ห้ามบอกสำเร็จถ้าเขียนไม่จริง · ดูโค้ดจริงก่อนสรุป · เสนอ 2 ทางแล้วให้เลือก · commit conventional + body อธิบาย root cause
 
-## 13. Phase 2 Sprint 1 (ข้อ 1+2 ทำแล้ว · ข้อ 3 capacity ค้าง)
+## 13. Phase 2 Sprint 1 (ข้อ 1+2 ทำแล้ว · ข้อ 3 capacity ปิดแล้ว session 3 — ดู §17)
 ทำแล้ว (commit 2065182): slot check ห้องเดียว · `_MSG_SLOT_TAKEN_*` · `_MSG_BAD_TIME_CUSTOMER` ·
 `SLOT_BLOCKED` flag กัน `_ensure_draft` กู้ draft ที่โดนปฏิเสธ · ledger `appointment_commits` +
 trigger append-only + `append_commit()` + VIEW · `PRAGMA foreign_keys=ON`
@@ -123,8 +125,8 @@ try/except = `logger.error` + `_SHADOW_COMMITS_COUNTER` · ไม่แตะ `_
 3. `slot_taken` เขียน ledger แม้ `claim_booking` ยังไม่ INSERT แถว books (ตั้งใจ = เก็บร่องรอยการปฏิเสธ)
 4. log `shadow commits enabled=0/1` ย้ายไปออกตอน startup (main.py:341) แล้ว — เดิมออกทุกครั้งที่จอง
    · `_SHADOW_COMMITS_COUNTER` (ok/error) อยู่ RAM restart แล้วเป็น 0 แต่อ่านได้ผ่าน `/health/{shop_id}` ตอนนี้
-5. capacity > 1 ยังไม่รองรับ — เช็คเวลาเท่ากันเป๊ะ จอง 10:00 (60 น.) กับ 10:30 ไม่บล็อก
-   ต้องมีตาราง `services` + `duration_min` ก่อน
+5. ~~capacity > 1 ยังไม่รองรับ~~ **ปิดแล้ว session 3** — `services.duration_min` + overlap check + `SHOP_CAPACITY`
+   เดิมเช็คเวลาเท่ากันเป๊ะเท่านั้น จอง 10:00 (60 น.) กับ 10:30 จึงไม่บล็อก — ดู §17
 6. `commits_total` เป็นยอดรวมทั้ง 2 ร้าน — `appointment_commits` ไม่มีคอลัมน์ `shop_id`
    แยกต่อร้านไม่ได้จนกว่าจะเพิ่ม column หรือ map ผ่าน kv_state `appointment_stream` (key = shop|user)
 
@@ -198,5 +200,31 @@ commits: `bf4acc3` (db + sheets) · `1e16ef7` (ai_agent + test_cancel)
 - `/refresh` กับ `/reload` = ล้าง `KNOWLEDGE_CACHE` เท่านั้น (main.py:407) ไม่แตะ booking state · ใช้ได้เฉพาะ `admin_ids`
 - ไม่มีคำสั่งในแชทที่ล้าง `pending_booking`/`chat_history`/`slot_blocked` ⇒ เริ่มทดสอบใหม่ = ใช้ LINE account ใหม่
   หรือ restart service (ถ้าไม่มี persistent disk จะล้าง DB ทั้งหมดพร้อมหลักฐาน)
-- ไฟล์ `patch_*.py` เคยค้าง 12–14 ไฟล์ — ลบออกหมดแล้ว 2 ธ.ค. 2026 (workdir สะอาด) · ยังไม่มี `.gitignore` สำหรับ pattern นี้
-  (ต้องขออนุญาตก่อนแตะ `.gitignore`) · ห้าม `git add .` เด็ดขาด
+- ไฟล์ `patch_*.py` เคยค้าง 12–14 ไฟล์ — ลบออกหมดแล้ว 2 ธ.ค. 2026 · `b1889c1` เพิ่ม `.gitignore` ครอบ `patch_*.py` + `verify_*.py` แล้ว
+  (พิสูจน์: ไฟล์ patch ใน session 3 ขึ้น `!!` ignored) · ห้าม `git add .` เด็ดขาด
+
+## 17. Session 3 — duration-aware slot + capacity (ทำแล้ว 3 ธ.ค. 2026)
+commits: `6ca4345` (duration) · `a156ccd` (capacity) · `b1889c1` (.gitignore) — **ยังไม่ push**
+
+พฤติกรรมใหม่:
+- ตาราง `services(shop_id, service_name, duration_min)` — `CREATE TABLE IF NOT EXISTS` ไม่ต้อง migration
+- `_slot_taken` เทียบ **half-open interval** `[start, start+duration)` กับทุกนัดที่ยัง live ของวันนั้น
+  ขอบชนกันไม่นับ: 10:00+60 น. จบ 11:00 ⇒ จอง 11:00 ได้
+- `_service_minutes` fallback `DEFAULT_SERVICE_MINUTES` (default 60) · `_shop_capacity` fallback `SHOP_CAPACITY` (default 1)
+- เต็มเมื่อ `overlaps >= capacity` — capacity 1 ให้ผลเหมือนก่อนมีฟีเจอร์ทุกกรณี (test ยืนยัน)
+- signature `_slot_taken` 4-arg form ยังใช้ได้ (default `service_name=None`) ⇒ `test_db_slot` เดิมไม่ต้องแก้
+
+ตัดสินใจ "ไม่ทำ" (อย่าเพิ่งรื้อ):
+1. **ไม่แก้ `_MSG_SLOT_TAKEN_CUSTOMER`** — "มีลูกค้าจองไว้แล้ว" จริงเสมอไม่ว่า capacity เท่าไร และลูกค้าไม่ควรรู้ว่า capacity คืออะไร
+   การแก้จะมีผลกับ prod โดยไม่ได้แก้ปัญหาที่มีหลักฐาน ⇒ จดไว้ ถ้าอนาคตมีหลักฐานว่า customer สับสนค่อยแก้
+2. **ไม่แตะ `_MSG_SLOT_TAKEN_ADMIN`** — "กรุณาติดต่อลูกค้าเพื่อเลื่อนนัด" ถูกทั้ง capacity 1 และ >1
+
+ข้อจำกัด (ยังเปิด):
+1. capacity เป็น **เลขเดียวต่อร้าน** — 3 ห้องแต่บางบริการใช้ 2 ห้อง ยังแยกไม่ได้ (ต้องเป็นตาราง `shop_capacity` ต่อช่วงเวลา)
+2. `SHOP_CAPACITY` ยังไม่ตั้งบน Render ⇒ default 1 ⇒ prod ยังทำงานเหมือนก่อน session 3
+3. `services` ยังว่างบน prod ⇒ ทุกบริการใช้ 60 นาทีจาก fallback
+4. `_service_minutes` query ต่อ 1 แถวที่ทับ ⇒ O(n) query/ครั้ง ที่ ~50 นัด/วันยังรับได้ หลักพันต้องเปลี่ยนเป็น JOIN
+5. แถวที่ `booking_time` ไม่ใช่ HH:MM จะถูก **ข้าม** (ไม่นับว่าทับ) — ผ่านบอทไม่มีทางเกิด เพราะ
+   `_commit_booking` คืน `_MSG_BAD_TIME_CUSTOMER` ก่อนถึง `claim_booking` (ai_agent.py:1027-1039) แต่ caller ตรงอาจสร้างได้
+
+ยังไม่ได้ทดสอบบน prod: ทั้งเฟส 1-2-3 — prod behavior เปลี่ยนเฉพาะเมื่อตั้ง `SHOP_CAPACITY`
