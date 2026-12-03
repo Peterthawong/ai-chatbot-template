@@ -94,6 +94,71 @@ with patch.object(A, "cancel_booking_in_sheets", return_value=True) as m2:
 check("cancel ok: helper called", m2.call_count == 1, m2.call_count)
 check("cancel ok: no manual-delete note", A._MSG_CANCEL_SHEET_FAIL not in (alert2 or ""), (alert2 or "")[:60])
 
+
+# --- shadow counter ----------------------------------------------------------
+def reset_counter():
+    A._SHADOW_COMMITS_COUNTER["ok"] = 0
+    A._SHADOW_COMMITS_COUNTER["error"] = 0
+
+
+def counter():
+    return dict(A._SHADOW_COMMITS_COUNTER)
+
+
+# 1) shadow on: a written CANCEL row moves both the counter and the ledger
+os.environ["SHADOW_COMMITS"] = "1"
+db.claim_booking(SHOP, "U-counter-on", draft(FUTURE, "15:00"))
+reset_counter()
+total_before = db.commit_count()
+with patch.object(A, "cancel_booking_in_sheets", return_value=True):
+    asyncio.run(A._cancel_booking(CFG, (SHOP, "U-counter-on"), "U-counter-on"))
+snap, total_delta = counter(), db.commit_count() - total_before
+check(
+    "counter shadow on: ok +1, error 0, ledger +1",
+    snap == {"ok": 1, "error": 0} and total_delta == 1,
+    "%s ledger_delta=%d" % (snap, total_delta),
+)
+
+# 2) shadow off: the cancel still happens but nothing moves
+os.environ["SHADOW_COMMITS"] = "0"
+db.claim_booking(SHOP, "U-counter-off", draft(FUTURE, "16:00"))
+reset_counter()
+total_before = db.commit_count()
+with patch.object(A, "cancel_booking_in_sheets", return_value=True):
+    asyncio.run(A._cancel_booking(CFG, (SHOP, "U-counter-off"), "U-counter-off"))
+snap, total_delta = counter(), db.commit_count() - total_before
+check(
+    "counter shadow off: no movement, no ledger row",
+    snap == {"ok": 0, "error": 0} and total_delta == 0,
+    "%s ledger_delta=%d" % (snap, total_delta),
+)
+
+# 3) append raises: only the error counter moves
+os.environ["SHADOW_COMMITS"] = "1"
+db.claim_booking(SHOP, "U-counter-raise", draft(FUTURE, "17:00"))
+reset_counter()
+total_before = db.commit_count()
+with patch.object(A, "cancel_booking_in_sheets", return_value=True):
+    with patch.object(A, "_shadow_commit_row", side_effect=RuntimeError("boom")):
+        asyncio.run(A._cancel_booking(CFG, (SHOP, "U-counter-raise"), "U-counter-raise"))
+snap, total_delta = counter(), db.commit_count() - total_before
+check(
+    "counter append raises: error +1, ok 0, ledger unchanged",
+    snap == {"ok": 0, "error": 1} and total_delta == 0,
+    "%s ledger_delta=%d" % (snap, total_delta),
+)
+
+# 4) no upcoming booking: returns before the shadow block, so nothing moves
+reset_counter()
+total_before = db.commit_count()
+asyncio.run(A._cancel_booking(CFG, (SHOP, "U-counter-none"), "U-counter-none"))
+snap, total_delta = counter(), db.commit_count() - total_before
+check(
+    "counter no booking: no movement",
+    snap == {"ok": 0, "error": 0} and total_delta == 0,
+    "%s ledger_delta=%d" % (snap, total_delta),
+)
+
 os.environ["SHADOW_COMMITS"] = "0"
 os.unlink(path)
 

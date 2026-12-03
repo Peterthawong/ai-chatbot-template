@@ -943,7 +943,10 @@ async def _cancel_booking(config: dict, session_key: tuple, user_id: str):
 
     if _shadow_commits_enabled():
         try:
-            _shadow_commit_row(shop_id, user_id, uid, "cancelled", row)
+            _shadow_res = _shadow_commit_row(shop_id, user_id, uid, "cancelled", row)
+            if _shadow_res is not None:
+                _SHADOW_COMMITS_COUNTER["ok"] += 1
+                logger.info(f"[{shop_id}] shadow cancel commit result={_shadow_res[1]}")
         except Exception as e:
             _SHADOW_COMMITS_COUNTER["error"] += 1
             logger.error(f"[{shop_id}] shadow cancel commit failed: {e!r}")
