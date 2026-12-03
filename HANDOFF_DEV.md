@@ -1,6 +1,7 @@
 # DEV HANDOFF — AI Chatbot Template (LINE OA multi-tenant)
 
-อัปเดต: 3 ธ.ค. 2026 (session 3) · สถานะ push ดู `git status -sb` (contract ข้อ 10: ห้ามจด SHA/จำนวนที่เปลี่ยนได้)
+อัปเดต: 3 ธ.ค. 2026 (session 4) · สถานะ push ดู `git status -sb` (contract ข้อ 10: ห้ามจด SHA/จำนวนที่เปลี่ยนได้)
+Session 4: เติม `services` ได้แล้วด้วย `set_service_duration.py` — ต้องรันบน host ที่ถือ DB (ดู §18)
 Session 3: duration-aware slot + capacity > 1 ทำแล้ว (`services` table, `DEFAULT_SERVICE_MINUTES`, `SHOP_CAPACITY`) — ดู §17
 Phase 2 Sprint 1 ข้อ 1+2 ทำแล้ว + shadow เปิดบน prod (`SHADOW_COMMITS=1`) — ดู §13 · Sprint 2 ยกเลิกนัดทำแล้ว — ดู §14
 FB-04/07 booking claim guard ทำแล้ว (`BOOKING_CLAIM_GUARD_MODE`=block) แต่ **ยังไม่เคย trip บน prod** — ดู §16
@@ -13,9 +14,11 @@ Repo github.com/Peterthawong/ai-chatbot-template · Prod clinic-ai-bot-tl6x.onre
 
 ## 1. ไฟล์ + เทสต์
 main.py webhook/health/rate limit · ai_agent.py prompt+booking+memory · db.py SQLite · sheets_service.py Apps Script · config.py env ต่อร้าน
-เทสต์ (10 ไฟล์ รันด้วย `python xxx.py` ทีละไฟล์): test_booking 73 · test_cancel 15 · test_commits 26
-test_health 9 · test_guard 39 · test_capacity 27 · test_db_slot 8 · test_config/test_confirm/test_dates (ALL OK / FAILED: 0)
-เลข "11 ไฟล์ / 191 checks" ที่เคยเขียนในเอกสารเก่าไม่ตรงกับของจริง — ของจริงคือ 10 ไฟล์ตามข้างบน
+เทสต์ (รันด้วย `python xxx.py` ทีละไฟล์): test_booking · test_cancel · test_commits · test_health
+· test_guard · test_capacity · test_db_slot · test_set_service · test_config · test_confirm · test_dates
+ผลจริง/จำนวน check ดูจาก output ของแต่ละไฟล์ — ห้ามจดจำนวนไฟล์หรือ check ลงเอกสาร (contract ข้อ 10)
+หมายเหตุ session 4: บน Windows sandbox นี้ `test_dates` ล้มที่ sqlite เปิดไฟล์ใน temp subdir (`mkdtemp`) —
+เป็นข้อจำกัดของ sandbox ไม่ใช่โค้ดแอป (ไฟล์ที่ใช้ `mkstemp` ผ่าน)
 
 ## 2. Flow จอง
 ยกเลิก: แท็ก `[CANCEL_BOOKING]` → `_cancel_booking()` → `db.cancel_booking()` (นัดใกล้วันที่สุดของ user)
@@ -228,7 +231,33 @@ commits: `6ca4345` (duration) · `a156ccd` (capacity) · `b1889c1` (.gitignore) 
 5. แถวที่ `booking_time` ไม่ใช่ HH:MM จะถูก **ข้าม** (ไม่นับว่าทับ) — ผ่านบอทไม่มีทางเกิด เพราะ
    `_commit_booking` คืน `_MSG_BAD_TIME_CUSTOMER` (ai_agent.py:1027-1032) ก่อนถึง `claim_booking` (ai_agent.py:1039) แต่ caller ตรงอาจสร้างได้
 
-6. `services` **เติมข้อมูลไม่ได้** — ไม่มีโค้ด production เขียนตารางนี้ (grep ทั้ง repo เจอ `CREATE TABLE` db.py:47 · `SELECT` db.py:220 · `INSERT` เฉพาะใน test_capacity.py:45) และไม่มี endpoint/คำสั่งแอดมิน
-   ⇒ ฟีเจอร์ duration ใช้ไม่ได้จริงบน prod: ทุกบริการยังใช้ `DEFAULT_SERVICE_MINUTES` (60) จาก fallback (ข้อ 3) จนกว่าจะมีทางเติมข้อมูล
+6. ~~`services` **เติมข้อมูลไม่ได้**~~ **ปิดแล้ว session 4** — `set_service_duration.py` (CLI, ไม่แตะ `main.py`,
+   ไม่เพิ่ม dependency) เป็นทางเขียนเดียวของตารางนี้ · แต่ต้องรันบน host ที่ถือ `bookings.db`
+   ⇒ **`services` ยังว่างบน prod** จนกว่าจะมีทางรันบน Render (shell/one-off job) — ดู §18
 
 ผลทดสอบ prod แล้วบางส่วน (ดู "ผลทดสอบ prod" ด้านบน) · ยังไม่ได้ทดสอบ: capacity > 1 เพราะ `SHOP_CAPACITY` ไม่ได้ตั้งบน Render ⇒ default 1
+
+## 18. Session 4 — เติม `services` ด้วย CLI (3 ธ.ค. 2026)
+เพิ่ม `set_service_duration.py` เป็นทางเขียนเดียวของตาราง `services` — ไม่แตะ `main.py` และไม่เพิ่ม dependency
+(ใช้ `db.init_db()` + `db._connect()` ชุดเดียวกับแอป จึงได้ path/WAL/foreign_keys เหมือนกัน)
+
+คำสั่ง:
+- `python set_service_duration.py --list` (ใส่ `--shop default` เพื่อกรองร้าน)
+- `python set_service_duration.py --shop default --service "ขูดหินปูน" --minutes 45`
+- `python set_service_duration.py --shop default --service "ขูดหินปูน" --delete` — ลบแถว ⇒ กลับไปใช้ `DEFAULT_SERVICE_MINUTES`
+- `--dry-run` แสดงสิ่งที่จะเปลี่ยนโดยไม่เขียน · `--create` ยอมสร้างไฟล์ DB ใหม่
+  (ค่าเริ่มต้น = ปฏิเสธเมื่อไม่พบไฟล์ กันเขียนผิดเครื่อง/ผิด path)
+
+กติกาที่บังคับในสคริปต์:
+- shop เก็บตัวพิมพ์เล็ก (ตรงกับ `db._service_minutes`) · service ตัดช่องว่างหัวท้าย · minutes 1–1440
+- เขียนซ้ำ = update ไม่สร้างแถวซ้ำ (`PRIMARY KEY (shop_id, service_name)`)
+- exit code: 0 สำเร็จ · 1 ปัญหา DB · 2 argument ผิด (argparse)
+
+ข้อจำกัด / ยังไม่ทำ:
+- **prod ยังเติมไม่ได้จากภายนอก**: สคริปต์ต้องรันที่ host ที่ถือ `bookings.db` (Render shell หรือ one-off job
+  ที่แผนนั้นรองรับ) ⇒ ทางเดียวที่จะเติมจากภายนอกคือ admin endpoint
+  (ต้องแตะ `main.py` + ตั้ง `ADMIN_API_KEY`; prod ยังไม่ตั้ง — ดู `admin_auth` ใน `/health/{shop_id}`)
+- ไม่มี bulk import (JSON/CSV) — เติมทีละบริการ
+- `services` ยังว่างบน prod ⇒ ทุกบริการใช้ 60 นาทีจาก fallback (ดู §17 ข้อ 3)
+
+เทสต์: `test_set_service` (parse/normalize/upsert/list/delete/fallback + exit code)
