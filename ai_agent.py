@@ -661,6 +661,7 @@ BOOKING_SAVE_TIMEOUT = float(os.getenv("BOOKING_SAVE_TIMEOUT", "10"))
 
 _MSG_OK_CUSTOMER = "✅ บันทึกการจองคิวเรียบร้อยแล้วค่ะ!\n\n%(summary)s\n\nขอบคุณที่ใช้บริการ '%(shop)s' ค่ะ 🙏"
 _MSG_OK_ADMIN = '📅 มีรายการจองคิวใหม่ [%(shop)s]\n%(summary)s'
+_MSG_FAIL_ADMIN_DB = '⚠️ บันทึกคิวไม่สำเร็จ [%(shop)s]\n%(summary)s\nกรุณาบันทึกคิวด้วยตนเอง และแจ้งผู้ดูแลระบบให้ตรวจสอบครับ'
 _MSG_FAIL_ADMIN = '⚠️ บันทึกคิวลง Google Sheets ไม่สำเร็จ [%(shop)s]\n%(summary)s\nกรุณาบันทึกคิวด้วยตนเอง และตรวจสอบ Apps Script / สิทธิ์ชีตด้วยครับ'
 _MSG_FAIL_CUSTOMER = "ขออภัยค่ะ ระบบบันทึกคิวไม่สำเร็จชั่วคราว 🙏\nการจองของท่านยังไม่ถูกบันทึก และเจ้าหน้าที่ได้รับแจ้งแล้ว\nเจ้าหน้าที่จะรีบติดต่อกลับเพื่อยืนยันคิวนะคะ"
 _MSG_DUPLICATE_CUSTOMER = "\u0e04\u0e34\u0e27\u0e19\u0e35\u0e49\u0e16\u0e39\u0e01\u0e1a\u0e31\u0e19\u0e17\u0e36\u0e01\u0e44\u0e27\u0e49\u0e41\u0e25\u0e49\u0e27\u0e04\u0e48\u0e30 \U0001f64f\n\u0e23\u0e30\u0e1a\u0e1a\u0e44\u0e14\u0e49\u0e23\u0e31\u0e1a\u0e01\u0e32\u0e23\u0e08\u0e2d\u0e07\u0e19\u0e35\u0e49\u0e01\u0e48\u0e2d\u0e19\u0e2b\u0e19\u0e49\u0e32\u0e19\u0e35\u0e49\u0e41\u0e25\u0e49\u0e27 \u0e40\u0e08\u0e49\u0e32\u0e2b\u0e19\u0e49\u0e32\u0e17\u0e35\u0e48\u0e08\u0e30\u0e15\u0e34\u0e14\u0e15\u0e48\u0e2d\u0e01\u0e25\u0e31\u0e1a\u0e40\u0e1e\u0e37\u0e48\u0e2d\u0e22\u0e37\u0e19\u0e22\u0e31\u0e19\u0e2d\u0e35\u0e01\u0e04\u0e23\u0e31\u0e49\u0e07\u0e19\u0e30\u0e04\u0e30"
@@ -751,6 +752,21 @@ def _shadow_commits_enabled() -> bool:
         "yes",
         "on",
     )
+
+
+BOOKING_SINKS = ("sheets", "db")
+
+
+def _booking_sink() -> str:
+    """Where a confirmed booking is written. Read on every call, never at import.
+
+    Unknown values fall back to "sheets", which is the behaviour before this
+    switch existed: a typo must not silently turn the sheet sync off.
+    """
+    value = (os.getenv("BOOKING_SINK", "sheets") or "sheets").strip().lower()
+    if value in BOOKING_SINKS:
+        return value
+    return "sheets"
 
 
 def _shadow_commit_row(shop_id, user_id, uid, db_state, booking):
@@ -951,38 +967,43 @@ async def _cancel_booking(config: dict, session_key: tuple, user_id: str):
             _SHADOW_COMMITS_COUNTER["error"] += 1
             logger.error(f"[{shop_id}] shadow cancel commit failed: {e!r}")
 
-    sheet_ok = False
-    try:
-        sheet_ok = await asyncio.wait_for(
-            asyncio.to_thread(
-                cancel_booking_in_sheets,
-                apps_script_url=config.get("apps_script_url", ""),
-                customer_name=row.get("customer_name", "-"),
-                phone=row.get("phone", "-"),
-                service_name=row.get("service_name", "-"),
-                booking_date=row.get("booking_date", "-"),
-                booking_time=row.get("booking_time", "-"),
-                note=row.get("note", "-"),
-                user_id=user_id,
-                shop_id=shop_id,
-                shop_name=shop_name,
-            ),
-            timeout=BOOKING_SAVE_TIMEOUT,
-        )
-    except Exception as e:
-        logger.error(f"[{shop_id}] sheet cancel failed: {e!r}")
-        sheet_ok = False
-
-    if sheet_ok:
-        logger.info(f"[{shop_id}] sheet cancel ok uid={uid[:8]}")
+    sink = _booking_sink()
+    if sink == "db":
+        logger.info(f"[{shop_id}] BOOKING_SINK=db, sheet cancel skipped uid={uid[:8]}")
         admin_alert = _MSG_CANCEL_ADMIN % {"shop": shop_name, "summary": summary, "note": ""}
     else:
-        logger.warning(f"[{shop_id}] sheet cancel FAILED, admin must delete the row manually")
-        admin_alert = _MSG_CANCEL_ADMIN % {
-            "shop": shop_name,
-            "summary": summary,
-            "note": _MSG_CANCEL_SHEET_FAIL + "\n",
-        }
+        sheet_ok = False
+        try:
+            sheet_ok = await asyncio.wait_for(
+                asyncio.to_thread(
+                    cancel_booking_in_sheets,
+                    apps_script_url=config.get("apps_script_url", ""),
+                    customer_name=row.get("customer_name", "-"),
+                    phone=row.get("phone", "-"),
+                    service_name=row.get("service_name", "-"),
+                    booking_date=row.get("booking_date", "-"),
+                    booking_time=row.get("booking_time", "-"),
+                    note=row.get("note", "-"),
+                    user_id=user_id,
+                    shop_id=shop_id,
+                    shop_name=shop_name,
+                ),
+                timeout=BOOKING_SAVE_TIMEOUT,
+            )
+        except Exception as e:
+            logger.error(f"[{shop_id}] sheet cancel failed: {e!r}")
+            sheet_ok = False
+
+        if sheet_ok:
+            logger.info(f"[{shop_id}] sheet cancel ok uid={uid[:8]}")
+            admin_alert = _MSG_CANCEL_ADMIN % {"shop": shop_name, "summary": summary, "note": ""}
+        else:
+            logger.warning(f"[{shop_id}] sheet cancel FAILED, admin must delete the row manually")
+            admin_alert = _MSG_CANCEL_ADMIN % {
+                "shop": shop_name,
+                "summary": summary,
+                "note": _MSG_CANCEL_SHEET_FAIL + "\n",
+            }
 
     return _MSG_CANCEL_OK_CUSTOMER % {"summary": summary}, admin_alert
 
@@ -1073,25 +1094,32 @@ async def _commit_booking(config: dict, session_key: tuple, user_id: str):
             "time": booking.get("booking_time", "-"),
         }, (_MSG_SLOT_TAKEN_ADMIN % {"shop": shop_name, "summary": summary})
 
+    sink = _booking_sink()
     ok = False
     error_text = ""
     try:
-        ok = await asyncio.wait_for(
-            asyncio.to_thread(
-                save_booking_to_sheets,
-                apps_script_url=config.get("apps_script_url", ""),
-                customer_name=booking.get("customer_name", "-"),
-                phone=booking.get("phone", "-"),
-                service_name=booking.get("service_name", "-"),
-                booking_date=booking.get("booking_date", "-"),
-                booking_time=booking.get("booking_time", "-"),
-                note=booking.get("note", "-"),
-                user_id=user_id,
-                shop_id=shop_id,
-                shop_name=shop_name,
-            ),
-            timeout=BOOKING_SAVE_TIMEOUT,
-        )
+        if sink == "db":
+            ok = bool(uid)
+            if not ok:
+                error_text = "BOOKING_SINK=db but claim_booking wrote no row"
+                logger.error(f"[{shop_id}] BOOKING_SINK=db but DB claim produced no row")
+        else:
+            ok = await asyncio.wait_for(
+                asyncio.to_thread(
+                    save_booking_to_sheets,
+                    apps_script_url=config.get("apps_script_url", ""),
+                    customer_name=booking.get("customer_name", "-"),
+                    phone=booking.get("phone", "-"),
+                    service_name=booking.get("service_name", "-"),
+                    booking_date=booking.get("booking_date", "-"),
+                    booking_time=booking.get("booking_time", "-"),
+                    note=booking.get("note", "-"),
+                    user_id=user_id,
+                    shop_id=shop_id,
+                    shop_name=shop_name,
+                ),
+                timeout=BOOKING_SAVE_TIMEOUT,
+            )
     except Exception as e:
         error_text = str(e).strip() or type(e).__name__
         logger.error(f"[{shop_id}] Sheet sync failed or timed out: {e!r}")
@@ -1113,8 +1141,9 @@ async def _commit_booking(config: dict, session_key: tuple, user_id: str):
     error_text = error_text or "Apps Script returned failure"
 
     if not uid:
-        logger.error(f"[{shop_id}] Booking lost: no DB row and sheet failed")
-        return _MSG_FAIL_CUSTOMER, (_MSG_FAIL_ADMIN % {"shop": shop_name, "summary": summary})
+        logger.error(f"[{shop_id}] Booking lost: no DB row after sink={sink}")
+        fail_admin = _MSG_FAIL_ADMIN_DB if sink == "db" else _MSG_FAIL_ADMIN
+        return _MSG_FAIL_CUSTOMER, (fail_admin % {"shop": shop_name, "summary": summary})
 
     try:
         await asyncio.to_thread(db.mark_failed, uid, error_text)
@@ -1298,7 +1327,7 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
     # =========================================================================
     # 0. FAST-PATH: customer confirmed -> commit to sheet now (await in _commit_booking)
     # =========================================================================
-    if config.get("enable_booking") and config.get("apps_script_url"):
+    if config.get("enable_booking") and (config.get("apps_script_url") or _booking_sink() == "db"):
         if _looks_like_confirm(clean_msg) and _ensure_draft(session_key):
             reply_text, booking_alert_to_admin = await _commit_booking(config, session_key, user_id)
             logger.info(f"[{shop_id}] Fast-path booking handled in {time.time() - t0:.2f}s")

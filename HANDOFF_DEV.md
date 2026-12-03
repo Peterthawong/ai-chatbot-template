@@ -1,7 +1,7 @@
 # DEV HANDOFF — AI Chatbot Template (LINE OA multi-tenant)
 
 อัปเดต: 3 ธ.ค. 2026 (session 4) · สถานะ push ดู `git status -sb` (contract ข้อ 10: ห้ามจด SHA/จำนวนที่เปลี่ยนได้)
-Session 4: เติม `services` ได้แล้วด้วย `set_service_duration.py` — ต้องรันบน host ที่ถือ DB (ดู §18)
+Session 4: เติม `services` ได้แล้วด้วย `set_service_duration.py` — ต้องรันบน host ที่ถือ DB (ดู §18) · `BOOKING_SINK=db` (ดู §20)
 Session 3: duration-aware slot + capacity > 1 ทำแล้ว (`services` table, `DEFAULT_SERVICE_MINUTES`, `SHOP_CAPACITY`) — ดู §17
 Phase 2 Sprint 1 ข้อ 1+2 ทำแล้ว + shadow เปิดบน prod (`SHADOW_COMMITS=1`) — ดู §13 · Sprint 2 ยกเลิกนัดทำแล้ว — ดู §14
 FB-04/07 booking claim guard ทำแล้ว (`BOOKING_CLAIM_GUARD_MODE`=block) แต่ **ยังไม่เคย trip บน prod** — ดู §16
@@ -42,6 +42,8 @@ Phase 2: `SHADOW_COMMITS`=1 บน prod (เปิดจริง 3 ธ.ค. 202
 log `shadow commits enabled=0/1` ออกตอน startup (main.py:341) แล้ว ไม่ใช่ต่อการจอง
 `CUSTOMER_MEMORY_DAYS`=7 · `CUSTOMER_MEMORY_MAX_DAYS`=365
 `SHOP_CAPACITY`=1 · `DEFAULT_SERVICE_MINUTES`=60 — อ่านตอนเรียก ไม่ใช่ตอน import
+`BOOKING_SINK`=sheets (default) | db — อ่านตอนเรียก · ค่าที่ไม่รู้จัก → sheets (fail-safe) ·
+`db` = `_commit_booking`/`_cancel_booking` ไม่แตะ HTTP/ชีต ใช้ DB เป็นปลายทางเดียว — ดู §20
 `PRICE_GUARD_MODE`=warn · `MEDICAL_GUARD_MODE`=block · `BOOKING_CLAIM_GUARD_MODE`=block
 ทั้งสามเป็น `off|warn|block` อ่านตอนเรียก ไม่ใช่ตอน import · ค่าที่ไม่รู้จักตกไปที่ default ของ guard นั้น
 (`_guard_mode` normalize แล้ว — เดิมคืนค่าดิบ ทำให้ log เป็น `mode=banana`)
@@ -287,3 +289,22 @@ commits: `6ca4345` (duration) · `a156ccd` (capacity) · `b1889c1` (.gitignore) 
 
 ผ่านเมื่อ: ข้อ 4–7 ครบ · ถ้าข้อ 6 เป็น `sheet cancel ok` = Apps Script รองรับแล้ว ให้แก้ §14 ข้อ 1
 ข้อควรระวัง: ข้อ 2 ทำให้ `commits_total` ขยับก่อนแล้ว — จดก่อน/หลังทุกครั้ง อย่าใช้ค่าสัมบูรณ์จากเอกสาร (contract ข้อ 10)
+
+## 20. Session 4 — `BOOKING_SINK=db` (ทำแล้ว 3 ธ.ค. 2026)
+`_booking_sink()` อ่าน `BOOKING_SINK` ตอนเรียก (เหมือน `_guard_mode`/`SHOP_CAPACITY`) แล้ว normalize เป็น `sheets|db`
+ค่าแปลก/พิมพ์ผิด → `sheets` (fail-safe = พฤติกรรมก่อนมีสวิตช์นี้ ห้ามเปลี่ยนพฤติกรรมเงียบ ๆ)
+
+พฤติกรรม:
+- `sheets` (default): เหมือนเดิมทุกอย่าง (fast-path ต้องมี `APPS_SCRIPT_URL` เหมือนเดิม)
+- `db`: `_commit_booking` ข้าม `save_booking_to_sheets` → `ok = bool(uid)` แล้ว `mark_synced(uid)` ตามปกติ
+  · ถ้า `claim_booking` ล้ม (uid ว่าง) → `_MSG_FAIL_CUSTOMER` + `_MSG_FAIL_ADMIN_DB` (ข้อความแอดมินแบบ db ไม่กล่าวถึงชีต)
+  · `_cancel_booking` ข้าม `cancel_booking_in_sheets` → alert ปกติ ไม่มี `_MSG_CANCEL_SHEET_FAIL`
+  · fast-path ทำงานได้แม้ไม่มี `APPS_SCRIPT_URL` (gate ใช้ `apps_script_url or _booking_sink() == "db"`)
+- `mark_synced` ยังอยู่ใน try ของตัวเองในบล็อก `if ok:` (เหมือนเดิม) — DB ล้มตอน claim จะตกไปที่ `_MSG_FAIL_*` ไม่ใช่คืน OK
+
+ข้อจำกัด / ยังไม่ทำ:
+- `BOOKING_SINK` ไม่ถูกบังคับที่ `config.py` — ตั้ง env เอง (main.py/db.py/sheets_service.py/config.py ไม่ถูกแก้ในรอบนี้)
+- แนะนำ `ENABLE_SHEETS=0` เมื่อใช้ `db` — ถ้าไม่มี `APPS_SCRIPT_URL` อยู่แล้ว knowledge จากชีตไม่ถูกโหลด แต่ปิดไว้จะชัดกว่า
+- prod ยังไม่ตั้ง `BOOKING_SINK` ⇒ ยังทำงานแบบ `sheets`
+- `/admin/{shop_id}/resync` ไม่รู้จักโหมด db — ในโหมด db ไม่ควรมีแถว `pending_sync` อยู่แล้ว
+- `BOOKING_SINK=db` ไม่ได้ปิดการเขียน ledger/shadow commit — ยังทำงานเหมือนเดิม
