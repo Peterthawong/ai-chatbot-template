@@ -1,4 +1,5 @@
 import asyncio
+import os
 import time
 from datetime import datetime, timedelta
 from unittest.mock import patch
@@ -7,6 +8,8 @@ import ai_agent as A
 import tempfile
 
 import db
+
+os.environ.pop("BOOKING_SINK", None)
 
 
 class FakeDB:
@@ -390,6 +393,84 @@ test_thai_date_text()
 test_slot_taken_blocks_booking()
 test_bad_time_blocks_commit()
 
+
+def test_sink_db_success():
+    reset()
+    A.PENDING_BOOKINGS[KEY] = dict(DRAFT)
+    os.environ["BOOKING_SINK"] = "db"
+    try:
+        with patch.object(A, "save_booking_to_sheets", return_value=True) as m:
+            reply, alert = run()
+    finally:
+        os.environ.pop("BOOKING_SINK", None)
+    check("sink db: sheet not called", m.call_count == 0, m.call_count)
+    check("sink db: ok reply", reply == expected_ok_reply(DRAFT), reply[:30])
+    check("sink db: ok admin alert", alert == expected_ok_alert(DRAFT), (alert or "")[:30])
+    check("sink db: db marked synced", len(FAKE.synced) == 1, FAKE.synced)
+    check("sink db: db not marked failed", len(FAKE.failed) == 0, FAKE.failed)
+    check("sink db: draft cleared", KEY not in A.PENDING_BOOKINGS)
+
+
+def test_sink_db_claim_fails():
+    reset()
+    A.PENDING_BOOKINGS[KEY] = dict(DRAFT)
+    FAKE.raise_on_claim = RuntimeError("db is down")
+    os.environ["BOOKING_SINK"] = "db"
+    try:
+        with patch.object(A, "save_booking_to_sheets", return_value=True) as m:
+            reply, alert = run()
+    finally:
+        os.environ.pop("BOOKING_SINK", None)
+        FAKE.raise_on_claim = None
+    expected = A._MSG_FAIL_ADMIN_DB % {"shop": "TestShop", "summary": A._booking_summary(DRAFT)}
+    check("sink db claim fail: fail reply", reply == A._MSG_FAIL_CUSTOMER, reply[:30])
+    check("sink db claim fail: db admin message", alert == expected, (alert or "")[:40])
+    check("sink db claim fail: sheet not called", m.call_count == 0, m.call_count)
+    check("sink db claim fail: no mark_synced", len(FAKE.synced) == 0, FAKE.synced)
+    check("sink db claim fail: no pending row", len(FAKE.failed) == 0, FAKE.failed)
+
+
+def test_sink_unknown_falls_back_to_sheets():
+    reset()
+    A.PENDING_BOOKINGS[KEY] = dict(DRAFT)
+    os.environ["BOOKING_SINK"] = "banana"
+    try:
+        with patch.object(A, "save_booking_to_sheets", return_value=True) as m:
+            reply, alert = run()
+    finally:
+        os.environ.pop("BOOKING_SINK", None)
+    check("sink banana: sheet called", m.call_count == 1, m.call_count)
+    check("sink banana: ok reply", reply == expected_ok_reply(DRAFT), reply[:30])
+    check("sink banana: db synced", len(FAKE.synced) == 1, FAKE.synced)
+
+
+def test_sink_db_fast_path_without_apps_script():
+    reset()
+    cfg = dict(CONFIG)
+    cfg["apps_script_url"] = ""
+    cfg["enable_booking"] = True
+    A.PENDING_BOOKINGS[KEY] = dict(DRAFT)
+    os.environ["BOOKING_SINK"] = "db"
+    try:
+        with patch.object(A, "db", FAKE):
+            with patch.object(A, "_remember_customer", lambda *a, **k: None):
+                with patch.object(A, "save_booking_to_sheets", return_value=True) as m:
+                    reply, alert, handover = asyncio.run(
+                        A.ask_shop_ai(cfg, "U123", "\u0e22\u0e37\u0e19\u0e22\u0e31\u0e19")
+                    )
+    finally:
+        os.environ.pop("BOOKING_SINK", None)
+    check("sink db fast-path: sheet not called", m.call_count == 0, m.call_count)
+    check("sink db fast-path: ok reply", reply == expected_ok_reply(DRAFT), reply[:30])
+    check("sink db fast-path: ok admin alert", alert == expected_ok_alert(DRAFT), (alert or "")[:30])
+    check("sink db fast-path: no handover", handover is None, handover)
+    check("sink db fast-path: db synced", len(FAKE.synced) == 1, FAKE.synced)
+
+
+test_sink_db_success()
+test_sink_db_claim_fails()
+test_sink_unknown_falls_back_to_sheets()
+test_sink_db_fast_path_without_apps_script()
 
 print("")
 print("TOTAL: %d checks, %d failed" % (len(RESULTS), RESULTS.count(False)))

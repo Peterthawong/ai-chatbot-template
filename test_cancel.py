@@ -159,6 +159,28 @@ check(
     "%s ledger_delta=%d" % (snap, total_delta),
 )
 
+# --- BOOKING_SINK=db: cancel must not call the sheet ------------------------
+os.environ["BOOKING_SINK"] = "db"
+db.claim_booking(SHOP, "U-sink-db", draft(FUTURE, "18:00"))
+try:
+    with patch.object(A, "cancel_booking_in_sheets", return_value=True) as m_sink:
+        reply_sink, alert_sink = asyncio.run(
+            A._cancel_booking(CFG, (SHOP, "U-sink-db"), "U-sink-db")
+        )
+finally:
+    os.environ.pop("BOOKING_SINK", None)
+check("sink db cancel: sheet helper not called", m_sink.call_count == 0, m_sink.call_count)
+check(
+    "sink db cancel: customer told ok",
+    reply_sink.startswith(A._MSG_CANCEL_OK_CUSTOMER.split("%")[0].strip()[:12]),
+    reply_sink[:40],
+)
+check(
+    "sink db cancel: no manual-delete note",
+    A._MSG_CANCEL_SHEET_FAIL not in (alert_sink or ""),
+    (alert_sink or "")[:60],
+)
+
 os.environ["SHADOW_COMMITS"] = "0"
 os.unlink(path)
 
