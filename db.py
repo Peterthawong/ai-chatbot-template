@@ -44,6 +44,13 @@ CREATE TABLE IF NOT EXISTS bookings (
 );
 CREATE INDEX IF NOT EXISTS idx_bookings_shop_status ON bookings (shop_id, status);
 
+CREATE TABLE IF NOT EXISTS services (
+    shop_id      TEXT NOT NULL,
+    service_name TEXT NOT NULL,
+    duration_min INTEGER NOT NULL CHECK (duration_min > 0),
+    PRIMARY KEY (shop_id, service_name)
+);
+
 CREATE TABLE IF NOT EXISTS kv_state (
     namespace  TEXT NOT NULL,
     key        TEXT NOT NULL,
@@ -180,15 +187,73 @@ def _slot_bookable(booking_date: str, booking_time: str) -> bool:
     return d.replace("-", "").isdigit() and t.replace(":", "").isdigit()
 
 
-def _slot_taken(conn, shop_id: str, booking_date: str, booking_time: str) -> bool:
-    """One room per slot: any existing row for this shop/date/time occupies it."""
+def _hhmm_to_minutes(value) -> int | None:
+    """Return minutes since midnight for an HH:MM string, or None if unusable."""
+    text = str(value or "").strip()
+    if len(text) != 5 or text[2] != ":":
+        return None
+    hours, minutes = text[:2], text[3:]
+    if not (hours.isdigit() and minutes.isdigit()):
+        return None
+    if int(hours) > 23 or int(minutes) > 59:
+        return None
+    return int(hours) * 60 + int(minutes)
+
+
+def _service_minutes(conn, shop_id: str, service_name: str) -> int:
+    """Duration for a service: services.duration_min, else DEFAULT_SERVICE_MINUTES.
+
+    The env fallback is read on every call, not at import, so it can be changed
+    at runtime (tests rely on that).
+    """
+    raw = os.getenv("DEFAULT_SERVICE_MINUTES", "").strip()
+    try:
+        default = int(raw)
+    except ValueError:
+        default = 60
+    if default <= 0:
+        default = 60
+    name = str(service_name or "").strip()
+    if not name:
+        return default
     row = conn.execute(
-        "SELECT booking_uid FROM bookings"
-        " WHERE shop_id = ? AND booking_date = ? AND booking_time = ?"
-        " AND status != 'cancelled' LIMIT 1",
-        (str(shop_id).lower(), booking_date, booking_time),
+        "SELECT duration_min FROM services WHERE shop_id = ? AND service_name = ?",
+        (str(shop_id).lower(), name),
     ).fetchone()
-    return row is not None
+    if row is None:
+        return default
+    return int(row[0])
+
+
+def _slot_taken(
+    conn,
+    shop_id: str,
+    booking_date: str,
+    booking_time: str,
+    service_name: str | None = None,
+) -> bool:
+    """True when [start, start + duration) overlaps any live booking that day.
+
+    Touching edges do not overlap: 10:00 + 60 min ends exactly at 11:00, so an
+    11:00 booking is free.
+    """
+    start = _hhmm_to_minutes(booking_time)
+    if start is None:
+        return False
+    end = start + _service_minutes(conn, shop_id, service_name)
+    rows = conn.execute(
+        "SELECT booking_time, service_name FROM bookings"
+        " WHERE shop_id = ? AND booking_date = ? AND status != 'cancelled'",
+        (str(shop_id).lower(), booking_date),
+    ).fetchall()
+    for other_time, other_service in rows:
+        other_start = _hhmm_to_minutes(other_time)
+        if other_start is None:
+            continue
+        other_end = other_start + _service_minutes(conn, shop_id, other_service)
+        if start < other_end and other_start < end:
+            return True
+    return False
 
 
 def claim_booking(shop_id: str, user_id: str, booking: dict) -> tuple:
@@ -202,8 +267,9 @@ def claim_booking(shop_id: str, user_id: str, booking: dict) -> tuple:
         if row is None:
             _slot_date = str(booking.get("booking_date", "")).strip()
             _slot_time = str(booking.get("booking_time", "")).strip()
+            _slot_service = str(booking.get("service_name", "")).strip()
             if _slot_bookable(_slot_date, _slot_time) and _slot_taken(
-                conn, shop_id, _slot_date, _slot_time
+                conn, shop_id, _slot_date, _slot_time, _slot_service
             ):
                 logger.info("[%s] slot already booked %s %s", shop_id, _slot_date, _slot_time)
                 return uid, "slot_taken"
@@ -233,8 +299,9 @@ def claim_booking(shop_id: str, user_id: str, booking: dict) -> tuple:
         if row["status"] == "cancelled":
             _slot_date = str(booking.get("booking_date", "")).strip()
             _slot_time = str(booking.get("booking_time", "")).strip()
+            _slot_service = str(booking.get("service_name", "")).strip()
             if _slot_bookable(_slot_date, _slot_time) and _slot_taken(
-                conn, shop_id, _slot_date, _slot_time
+                conn, shop_id, _slot_date, _slot_time, _slot_service
             ):
                 logger.info("[%s] slot already booked %s %s", shop_id, _slot_date, _slot_time)
                 return uid, "slot_taken"
