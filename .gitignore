@@ -11,3 +11,7 @@ logs/
 
 *.db
 bookings.db*
+
+# throwaway patch/verify scripts (never commit)
+patch_*.py
+verify_*.py
