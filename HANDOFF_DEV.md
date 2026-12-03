@@ -204,7 +204,7 @@ commits: `bf4acc3` (db + sheets) · `1e16ef7` (ai_agent + test_cancel)
   (พิสูจน์: ไฟล์ patch ใน session 3 ขึ้น `!!` ignored) · ห้าม `git add .` เด็ดขาด
 
 ## 17. Session 3 — duration-aware slot + capacity (ทำแล้ว 3 ธ.ค. 2026)
-commits: `6ca4345` (duration) · `a156ccd` (capacity) · `b1889c1` (.gitignore) — **ยังไม่ push**
+commits: `6ca4345` (duration) · `a156ccd` (capacity) · `b1889c1` (.gitignore) — push แล้ว (863e4d3)
 
 พฤติกรรมใหม่:
 - ตาราง `services(shop_id, service_name, duration_min)` — `CREATE TABLE IF NOT EXISTS` ไม่ต้อง migration
@@ -213,6 +213,7 @@ commits: `6ca4345` (duration) · `a156ccd` (capacity) · `b1889c1` (.gitignore) 
 - `_service_minutes` fallback `DEFAULT_SERVICE_MINUTES` (default 60) · `_shop_capacity` fallback `SHOP_CAPACITY` (default 1)
 - เต็มเมื่อ `overlaps >= capacity` — capacity 1 ให้ผลเหมือนก่อนมีฟีเจอร์ทุกกรณี (test ยืนยัน)
 - signature `_slot_taken` 4-arg form ยังใช้ได้ (default `service_name=None`) ⇒ `test_db_slot` เดิมไม่ต้องแก้
+- **ผลทดสอบ prod 3 ธ.ค. 2026** (ร้าน `default`): จองจริงสำเร็จ 1 ครั้ง → `/health/default` คืน `commits_total` 3→4 · `shadow_commits_ok:1` · `pending_sync:0`
 
 ตัดสินใจ "ไม่ทำ" (อย่าเพิ่งรื้อ):
 1. **ไม่แก้ `_MSG_SLOT_TAKEN_CUSTOMER`** — "มีลูกค้าจองไว้แล้ว" จริงเสมอไม่ว่า capacity เท่าไร และลูกค้าไม่ควรรู้ว่า capacity คืออะไร
@@ -225,6 +226,9 @@ commits: `6ca4345` (duration) · `a156ccd` (capacity) · `b1889c1` (.gitignore) 
 3. `services` ยังว่างบน prod ⇒ ทุกบริการใช้ 60 นาทีจาก fallback
 4. `_service_minutes` query ต่อ 1 แถวที่ทับ ⇒ O(n) query/ครั้ง ที่ ~50 นัด/วันยังรับได้ หลักพันต้องเปลี่ยนเป็น JOIN
 5. แถวที่ `booking_time` ไม่ใช่ HH:MM จะถูก **ข้าม** (ไม่นับว่าทับ) — ผ่านบอทไม่มีทางเกิด เพราะ
-   `_commit_booking` คืน `_MSG_BAD_TIME_CUSTOMER` ก่อนถึง `claim_booking` (ai_agent.py:1027-1039) แต่ caller ตรงอาจสร้างได้
+   `_commit_booking` คืน `_MSG_BAD_TIME_CUSTOMER` (ai_agent.py:1027-1032) ก่อนถึง `claim_booking` (ai_agent.py:1039) แต่ caller ตรงอาจสร้างได้
 
-ยังไม่ได้ทดสอบบน prod: ทั้งเฟส 1-2-3 — prod behavior เปลี่ยนเฉพาะเมื่อตั้ง `SHOP_CAPACITY`
+6. `services` **เติมข้อมูลไม่ได้** — ไม่มีโค้ด production เขียนตารางนี้ (grep ทั้ง repo เจอ `CREATE TABLE` db.py:47 · `SELECT` db.py:220 · `INSERT` เฉพาะใน test_capacity.py:45) และไม่มี endpoint/คำสั่งแอดมิน
+   ⇒ ฟีเจอร์ duration ใช้ไม่ได้จริงบน prod: ทุกบริการยังใช้ `DEFAULT_SERVICE_MINUTES` (60) จาก fallback (ข้อ 3) จนกว่าจะมีทางเติมข้อมูล
+
+ผลทดสอบ prod แล้วบางส่วน (ดู "ผลทดสอบ prod" ด้านบน) · ยังไม่ได้ทดสอบ: capacity > 1 เพราะ `SHOP_CAPACITY` ไม่ได้ตั้งบน Render ⇒ default 1
