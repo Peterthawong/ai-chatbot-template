@@ -105,6 +105,10 @@ recap พึ่งป้ายในข้อความ (ขาดป้าย
 (`shadow_commits_ok`/`push_sent` กลับเป็น 0 ตามดีไซน์ เพราะเป็น counter ใน RAM รีเซ็ตตาม process — ห้ามอ่านคู่กับ `commits_total` แล้วคิดว่าเป็นบั๊ก)
 เกณฑ์พิสูจน์ที่เหลือ: ปล่อย service spin down นาน ๆ (free tier) หรือ redeploy ซ้ำ แล้วดูว่า `commits_total` ยังเท่าเดิมไหม
 (`db.py:_resolve_db_path` ใช้ `/data/bookings.db` ถ้ามี dir ไม่งั้น `bookings.db` ใน container)
+- เปิดไว้ (TASK-06, **ยังไม่แก้**): `_require_admin_key` ส่ง header ที่มี non-ASCII เข้า `secrets.compare_digest`
+  ⇒ TypeError ⇒ `@app.exception_handler(Exception)` (main.py:107-156) คืน `200 {"status":"handled"}`
+  ⇒ HTTP status โกหก (ไม่รั่วข้อมูล เพราะ raise ก่อนถึง query) · monitoring เห็น 200 จะไม่รู้ว่ามีคนใช้ key ผิด
+  fix ที่เสนอ: เช็ค `provided.isascii()` ก่อน `compare_digest` → 401 (ทางหลัก) + `try/except TypeError` เป็น defense in depth
 
 ## 12. หลักการ
 ⚠️ `sheets_service.py` ถูกแตะใน Sprint 2 (`cancel_booking_in_sheets`) โดยได้รับอนุมัติจาก Human Lead
@@ -261,7 +265,7 @@ commits: `6ca4345` (duration) · `a156ccd` (capacity) · `b1889c1` (.gitignore) 
 ข้อจำกัด / ยังไม่ทำ:
 - **prod ยังเติมไม่ได้จากภายนอก**: สคริปต์ต้องรันที่ host ที่ถือ `bookings.db` (Render shell หรือ one-off job
   ที่แผนนั้นรองรับ) ⇒ ทางเดียวที่จะเติมจากภายนอกคือ admin endpoint
-  (ต้องแตะ `main.py` + ตั้ง `ADMIN_API_KEY`; prod ยังไม่ตั้ง — ดู `admin_auth` ใน `/health/{shop_id}`)
+  (ต้องแตะ `main.py` + ตั้ง `ADMIN_API_KEY`; prod ตั้งแล้ว 3 ธ.ค. 2026 — ดู `admin_auth` ใน `/health/{shop_id}`)
 - ไม่มี bulk import (JSON/CSV) — เติมทีละบริการ
 - `services` ยังว่างบน prod ⇒ ทุกบริการใช้ 60 นาทีจาก fallback (ดู §17 ข้อ 3)
 
@@ -271,7 +275,7 @@ commits: `6ca4345` (duration) · `a156ccd` (capacity) · `b1889c1` (.gitignore) 
 สถานะ: **ยังไม่พิสูจน์** — ต้องมีข้อความ LINE จริงจากบัญชีที่มีนัดล่วงหน้า ปลอม webhook ไม่ได้เพราะ
 `main.py` ตรวจ HMAC ด้วย `DEFAULT_LINE_CHANNEL_SECRET` (`WebhookParser.parse` → `InvalidSignatureError` = 400)
 และ secret อยู่บน Render เท่านั้น (ไม่มีใน repo หรือ history) · ไม่มี endpoint สำหรับเติม `services` เลย
-(มีแต่ `/admin/{shop_id}/resync` ที่ sync ชีต และต้องใช้ `ADMIN_API_KEY` ซึ่งยังไม่ตั้ง — `admin_auth: disabled`)
+(มีแต่ `/admin/{shop_id}/resync` ที่ sync ชีต และต้องใช้ `ADMIN_API_KEY` ซึ่งตั้งแล้ว 3 ธ.ค. 2026 — `admin_auth: enabled`)
 
 ขั้นตอน (ทำจาก LINE ของจริง):
 1. อ่าน `/health/default` ก่อนจอง: จด `commits_total` · `pending_sync` · `push_sent` · `shadow_commits_ok`
@@ -319,11 +323,16 @@ auth ด้วย `_require_admin_key` ตัวเดิม (ไม่สร้
   `text/csv; charset=utf-8` · BOM (`\ufeff`) นำหน้าให้ Excel อ่านไทยถูก ·
   `Content-Disposition: attachment; filename="{shop_id}-bookings.csv"`
 - ไม่มีแถว = `{"count": 0, "bookings": []}` (ไม่ throw) · ไม่มี endpoint เขียน/แก้ข้อมูล
+- **พิสูจน์บน prod 3 ธ.ค. 2026** (snapshot ณ วันนั้น): `GET /admin/default/bookings` → 200 · count 4 ·
+  bookings array เรียง date DESC · `GET .../bookings.csv` → 551 bytes · ขึ้นต้น `EF BB BF` · header 7 คอลัมน์ ·
+  filename `default-bookings.csv` · ไม่มี key → 401
 
 ข้อจำกัด (อย่าลบ):
-- prod ยังไม่ตั้ง `ADMIN_API_KEY` (`admin_auth: disabled`) ⇒ endpoint คืน 403 จนกว่าจะตั้ง + restart (main.py อ่านตอน import)
+- `ADMIN_API_KEY` ตั้งบน prod แล้ว (3 ธ.ค. 2026) ⇒ ไม่มี key/ผิด key = 401 · ยังไม่ตั้ง = 403
+  (main.py อ่านตอน import ⇒ เปลี่ยน key ต้อง redeploy ก่อนใช้)
 - **key เดียวใช้ได้ทุก shop** ⇒ ร้าน A เปิดดูคิวของร้าน B ได้ ถ้ามีหลายร้านบน service เดียวต้องแยก key ต่อร้านก่อนใช้จริง
 - JSON/CSV มี PII (ชื่อ/เบอร์) ⇒ PDPA ยังไม่ทำ · ใครถือ key เห็นข้อมูลลูกค้าทั้งหมด
-- JSON คืนทุกคอลัมน์ของ `bookings` (รวม booking_uid/user_id/attempts/last_error) — ถ้าจะแคบลงต้องระบุ field เอง
+- JSON คืนทุกคอลัมน์ของ `bookings` — **`user_id` = LINE userId (ตัวระบุตัวตน)** · booking_uid · attempts · last_error
+  ⇒ ยังไม่จำกัด field; ถ้าใช้กับข้อมูลลูกค้าจริงควรคัดเฉพาะคอลัมน์ที่จำเป็น
 - ไม่มี pagination (LIMIT สูงสุด 1000) และไม่มี filter ตามวันที่/สถานะอื่น
 - CSV ยังไม่ sanitize formula injection: ค่าที่ขึ้นต้นด้วย `=` `+` `-` `@` อาจถูก Excel ตีความเป็นสูตร
