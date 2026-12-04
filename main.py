@@ -241,6 +241,7 @@ async def resync_pending(shop_id: str, request: Request, limit: int = 20):
                     user_id=row["user_id"],
                     shop_id=row["shop_id"],
                     shop_name=shop_config.get("shop_name", ""),
+                    booking_uid=row["booking_uid"],
                 ),
                 timeout=BOOKING_SAVE_TIMEOUT,
             )

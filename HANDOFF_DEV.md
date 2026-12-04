@@ -1,6 +1,7 @@
 # DEV HANDOFF — AI Chatbot Template (LINE OA multi-tenant)
 
-อัปเดต: 4 ธ.ค. 2026 (รอบล่าสุด §26) · สถานะ push ดู `git status -sb` (contract ข้อ 10: ห้ามจด SHA/จำนวนที่เปลี่ยนได้)
+อัปเดต: 4 ธ.ค. 2026 (รอบล่าสุด §28) · สถานะ push ดู `git status -sb` (contract ข้อ 10: ห้ามจด SHA/จำนวนที่เปลี่ยนได้)
+รอบล่าสุด (branch `session-4c-sheets-contract`): ส่ง `booking_uid`/`secret` + ตรวจ `SUCCESS` เข้มงวด + กันเบอร์ปลอมจากเลขข้อ — ดู §28
 รอบล่าสุด (branch `session-4a-propose-booking`): โมเดลเรียก `propose_booking` แทนการพิมพ์แท็ก + โค้ดตรวจ/สรุปร่างเอง — ดู §25
 รอบนี้ (§26 ต่อจาก §25 บน branch เดียวกัน): ล้างร่างเก่าเมื่อเข้าเส้นทาง propose retry + จำกัด note ไม่เกิน 200 ตัวอักษร — ดู §26
 รอบนี้ (branch `session-4d-commit-validation`): ตรวจร่างซ้ำใน `_commit_booking` ก่อนแตะ DB/ชีต — ดู §27
@@ -22,7 +23,7 @@ Repo github.com/Peterthawong/ai-chatbot-template · Prod clinic-ai-bot-tl6x.onre
 main.py webhook/health/rate limit · ai_agent.py prompt+booking+memory · db.py SQLite · sheets_service.py Apps Script · config.py env ต่อร้าน
 เทสต์ (รันด้วย `python xxx.py` ทีละไฟล์): test_booking · test_cancel · test_commits · test_health
 · test_guard · test_capacity · test_db_slot · test_set_service · test_config · test_confirm · test_dates
-· test_claim_failure · test_draft_safety · test_propose_booking
+· test_claim_failure · test_draft_safety · test_propose_booking · test_sheets_contract · test_retry_guard
 ผลจริง/จำนวน check ดูจาก output ของแต่ละไฟล์ — ห้ามจดจำนวนไฟล์หรือ check ลงเอกสาร (contract ข้อ 10)
 หมายเหตุ session 4: บน Windows sandbox นี้ `test_dates` ล้มที่ sqlite เปิดไฟล์ใน temp subdir (`mkdtemp`) —
 เป็นข้อจำกัดของ sandbox ไม่ใช่โค้ดแอป (ไฟล์ที่ใช้ `mkstemp` ผ่าน)
@@ -523,3 +524,44 @@ end-to-end tool call → "ยืนยัน" → `db.claim_booking` ได้�
 ข้อจำกัด / ยังไม่ทำ:
 - การตัดแท็กใน history เปลี่ยนสิ่งที่ `_ensure_draft` อ่าน (ไม่ได้แก้ฟังก์ชันนั้น) — ถ้ามีเส้นทางกู้ร่างอื่นในอนาคต ต้องทบทวน
 - ยังไม่ทดสอบกับผู้ให้บริการจริง (ห้ามยิง API)
+
+## 28. Session 4c — สัญญา Apps Script: `booking_uid` / `secret` / `SUCCESS` (4 ธ.ค. 2026)
+บริบท: Apps Script เวอร์ชันใหม่ติดตั้งบน prod แล้ว สัญญาที่ใช้ร่วมกัน:
+- POST JSON: ฟิลด์เดิม `customer_name`, `phone`, `service_name`, `booking_date`, `booking_time`, `note`,
+  `user_id`, `shop_id`, `shop_name` + ฟิลด์ทางเลือก `action` (`create` = ค่าเริ่มต้นเมื่อไม่ส่ง, `cancel`),
+  `booking_uid`, `secret`
+- ตอบกลับเป็นข้อความล้วน: `SUCCESS` | `NOT_FOUND` (ยกเลิกแต่หาแถวไม่เจอ) | `UNAUTHORIZED` (`secret` ผิด) | `ERROR`
+- Apps Script ตอบ 302 แล้ว redirect — โค้ดยังใช้ `follow_redirects=True` เหมือนเดิม (ห้ามถอด)
+- ปัญหาเดิม: สคริปต์เก่าตอบ `SUCCESS` ทุกคำขอและบันทึกยกเลิกเป็นแถวใหม่; สคริปต์ใหม่ทำเครื่องหมายแถวเป็น "ยกเลิกแล้ว"
+
+ที่แก้:
+- `sheets_service.save_booking_to_sheets`: เพิ่ม `booking_uid` (ใส่ payload เมื่อไม่ว่าง) ·
+  **ไม่ส่ง `"action": "book"` แล้ว** เพราะสัญญาใหม่ใช้ `create` เป็นค่าเริ่มต้นและ action ที่รู้จักมีแค่ `create`/`cancel` ·
+  `secret` อ่านจาก `APPS_SCRIPT_SECRET` ทุกครั้งที่เรียก ใส่เมื่อไม่ว่างเท่านั้น (ไม่ตั้ง/ว่าง = ไม่มีฟิลด์)
+- `sheets_service.cancel_booking_in_sheets`: เดิมส่ง `"action": "cancel"` อยู่แล้ว (ตรวจโค้ดยืนยัน) → คงไว้ ·
+  เพิ่ม `booking_uid` และ `secret` แบบเดียวกับ save
+- ตัดสินความสำเร็จ: HTTP 200/201 และ `resp.text.strip() == "SUCCESS"` เท่านั้น ·
+  `NOT_FOUND`/`UNAUTHORIZED`/`ERROR`/ค่าว่าง/HTML/`success` ตัวพิมพ์เล็ก = False พร้อม `logger.warning`
+  ที่แนบข้อความตอบตัดไม่เกิน 40 ตัวอักษร · โค้ดเดิมไม่มี log payload จึงไม่มีอะไรต้องปิดบังเพิ่ม และไม่ได้เพิ่ม log payload/secret
+- `ai_agent._commit_booking` / `_cancel_booking`: ส่ง `booking_uid=uid` ที่มีอยู่แล้ว (uid จาก `claim_booking` / แถวที่ยกเลิก)
+- `main.resync_pending`: ส่ง `booking_uid=row["booking_uid"]` เฉพาะบรรทัดเรียกนี้
+- `ai_agent.ask_shop_ai`: เงื่อนไข propose retry เปลี่ยนจาก `_phone_digits(raw_text)` เป็น `_PHONE_IN_TEXT.search(raw_text)`
+  regex ใหม่ไม่ต่อตัวเลขข้ามคำ (ขึ้นต้น 0 + ตัวเลข 8–9 หลัก คั่นด้วยช่องว่าง/ขีดได้ไม่เกิน 2 ตัวต่อตำแหน่ง)
+  ⇒ เลขข้อ 1–5, ตัวอย่างวันที่ และ 14:30 ไม่ปลอมเป็นเบอร์ · `_phone_digits` ไม่ถูกแก้ (ยังใช้ที่อื่น/เทสต์เดิม) ·
+  บรรทัด `logger.warning` เดิมยังทำงานใต้เงื่อนไขใหม่
+- `ai_agent._booking_draft_tag_from_tool_calls`: เมื่อได้แท็กจาก `propose_booking` สำเร็จ
+  log `[{shop_id}] propose_booking tool call received` หนึ่งบรรทัด (ไม่มีข้อมูลลูกค้า)
+
+เทสต์ใหม่ (สคริปต์ `python`, `tempfile.mkstemp`, mock `httpx.Client` / `httpx.AsyncClient`, ไม่ยิง API/Apps Script จริง):
+- `test_sheets_contract.py` S1–S6: uid/action ของ save+cancel · secret อ่านทุกครั้ง/ไม่ตั้ง/ว่าง · strict `SUCCESS` ·
+  log ไม่มีค่า secret · caller ส่ง uid ตรงกับ `claim_booking`/แถวที่ยกเลิก
+- `test_retry_guard.py` R1–R4: เลขข้อ/วันที่/เวลาไม่ปลอมเป็นเบอร์ · เบอร์จริง (รวมขีด U+2011) ยัง retry ·
+  เบอร์คลินิกไม่ถูกแทน · log tool call ไม่มีชื่อ/เบอร์/ข้อมูลลูกค้า
+- ผลก่อนแก้: S1–S4/S6 และ R1/R4 ล้มจริง (บันทึกไว้ระหว่าง session) · หลังแก้ผ่านทุก check
+- `test_dates` / `check_recap` ยังล้มด้วยข้อจำกัด sandbox เดิม (`mkdtemp` → sqlite unable to open database file — §1) ไม่เกี่ยวกับงานนี้
+
+ข้อจำกัด / ยังไม่ทำ:
+- ไม่ได้ทดสอบกับ Apps Script จริงบน prod (ห้ามยิง) ⇒ ยังไม่ยืนยันว่าสคริปต์ใหม่ตอบ `SUCCESS`/302 ตามสัญญาทุกเส้นทาง
+- การถอด `"action": "book"` อาศัยสัญญาว่า `create` คือค่าเริ่มต้น; ถ้ามีสคริปต์เก่าที่รอ `book` ที่ไหน ต้องเพิ่ม action กลับเฉพาะที่นั่น
+- `NOT_FOUND` ถูกนับเป็น False ⇒ `_commit_booking` จะ `mark_failed` และ resync ซ้ำได้ (พฤติกรรมเดิมเมื่อชีตตอบไม่สำเร็จ)
+  ยังไม่แยกให้แอดมินรู้ว่า "ไม่พบแถว" ต่างจาก "สคริปต์ล่ม"

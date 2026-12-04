@@ -1,6 +1,7 @@
 import logging
 import time
 import json
+import os
 import httpx
 
 logger = logging.getLogger(__name__)
@@ -49,12 +50,12 @@ def save_booking_to_sheets(
     user_id: str,
     shop_id: str = "",
     shop_name: str = "",
+    booking_uid: str = "",
 ) -> bool:
     if not apps_script_url:
         return False
 
     payload = {
-        "action": "book",
         "shop_id": shop_id,
         "shop_name": shop_name,
         "customer_name": customer_name,
@@ -69,20 +70,24 @@ def save_booking_to_sheets(
         "note": note,
         "user_id": user_id,
     }
+    if booking_uid:
+        payload["booking_uid"] = booking_uid
+    _secret = os.environ.get("APPS_SCRIPT_SECRET", "")
+    if _secret:
+        payload["secret"] = _secret
 
     try:
         with httpx.Client(timeout=15.0, follow_redirects=True) as client:
             resp = client.post(apps_script_url, json=payload)
+            body = (resp.text or "").strip()
             if resp.status_code not in (200, 201):
-                logger.warning(f"[{shop_id}] Unexpected sheets response status: {resp.status_code}")
+                logger.warning(
+                    f"[{shop_id}] Unexpected sheets response status: {resp.status_code} body={body[:40]!r}"
+                )
                 return False
-            try:
-                body = resp.json()
-                if isinstance(body, dict) and body.get("ok") is False:
-                    logger.warning(f"[{shop_id}] Sheets script rejected booking: {body}")
-                    return False
-            except Exception:
-                pass
+            if body != "SUCCESS":
+                logger.warning(f"[{shop_id}] Sheets script rejected booking: body={body[:40]!r}")
+                return False
             return True
     except Exception as e:
         logger.error(f"[{shop_id}] Error saving booking to sheets: {e}")
@@ -101,13 +106,15 @@ def cancel_booking_in_sheets(
     user_id: str,
     shop_id: str = "",
     shop_name: str = "",
+    booking_uid: str = "",
 ) -> bool:
     """Ask the Apps Script to cancel the matching sheet row.
 
     Sends action=cancel plus the same identity fields used when booking, so the
     script can find the row. Returns False when the script is missing, rejects
-    the request, or does not answer ok. Callers must treat False as "the row may
-    still exist in the sheet" and tell the admin to remove it by hand.
+    the request, or does not answer exactly SUCCESS. Callers must treat False as
+    "the row may still exist in the sheet" and tell the admin to remove it by
+    hand.
     """
     if not apps_script_url:
         return False
@@ -128,20 +135,24 @@ def cancel_booking_in_sheets(
         "note": note,
         "user_id": user_id,
     }
+    if booking_uid:
+        payload["booking_uid"] = booking_uid
+    _secret = os.environ.get("APPS_SCRIPT_SECRET", "")
+    if _secret:
+        payload["secret"] = _secret
 
     try:
         with httpx.Client(timeout=15.0, follow_redirects=True) as client:
             resp = client.post(apps_script_url, json=payload)
+            body = (resp.text or "").strip()
             if resp.status_code not in (200, 201):
-                logger.warning(f"[{shop_id}] Unexpected sheets cancel status: {resp.status_code}")
+                logger.warning(
+                    f"[{shop_id}] Unexpected sheets cancel status: {resp.status_code} body={body[:40]!r}"
+                )
                 return False
-            try:
-                body = resp.json()
-                if isinstance(body, dict) and body.get("ok") is False:
-                    logger.warning(f"[{shop_id}] Sheets script rejected cancel: {body}")
-                    return False
-            except Exception:
-                pass
+            if body != "SUCCESS":
+                logger.warning(f"[{shop_id}] Sheets script rejected cancel: body={body[:40]!r}")
+                return False
             return True
     except Exception as e:
         logger.error(f"[{shop_id}] Error cancelling booking in sheets: {e}")

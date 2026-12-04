@@ -110,6 +110,11 @@ _DASH_CHARS = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212"
 _DASH_TABLE = {ord(_ch): "-" for _ch in _DASH_CHARS}
 _ISO_DATE_IN_TEXT = re.compile("[0-9]{4}[" + _DASH_CHARS + r"\-/.]{1}[0-9]{1,2}[" + _DASH_CHARS + r"\-/.]{1}[0-9]{1,2}")
 _PHONE_LIKE = re.compile(r"0\d[^0-9]{0,2}\d{3}[^0-9]{0,2}\d{3,4}")
+# Phone-like token without joining digits across words. Unlike _phone_digits it
+# does not strip every non-digit first, so list numbers, dates and times cannot
+# add up to a fake phone. Separators may be a space or a dash (incl. U+2011).
+_PHONE_SEP = r"[\s\u2010\u2011\u2012\u2013\u2014\u2015\u2212-]{0,2}"
+_PHONE_IN_TEXT = re.compile(r"0\d{2}" + _PHONE_SEP + r"\d{3}" + _PHONE_SEP + r"\d{3,4}")
 
 
 def _normalize_dashes(text: str) -> str:
@@ -1052,6 +1057,7 @@ async def _cancel_booking(config: dict, session_key: tuple, user_id: str):
                     user_id=user_id,
                     shop_id=shop_id,
                     shop_name=shop_name,
+                    booking_uid=uid,
                 ),
                 timeout=BOOKING_SAVE_TIMEOUT,
             )
@@ -1213,6 +1219,7 @@ async def _commit_booking(config: dict, session_key: tuple, user_id: str):
                     user_id=user_id,
                     shop_id=shop_id,
                     shop_name=shop_name,
+                    booking_uid=uid,
                 ),
                 timeout=BOOKING_SAVE_TIMEOUT,
             )
@@ -1330,6 +1337,8 @@ def _booking_draft_tag_from_tool_calls(tool_calls, shop_id: str) -> str:
             logger.warning(f"[{shop_id}] propose_booking arguments are not a JSON object")
             continue
         tag = "[BOOKING_DRAFT:%s]" % json.dumps(parsed, ensure_ascii=False)
+    if tag:
+        logger.info(f"[{shop_id}] propose_booking tool call received")
     return tag
 
 
@@ -1733,7 +1742,7 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
     if (
         config.get("enable_booking")
         and not has_booking_action
-        and _phone_digits(raw_text)
+        and _PHONE_IN_TEXT.search(raw_text)
     ):
         logger.warning(
             f"[{shop_id}] AI reply looks like a booking summary but no tag was attached. RAW TAIL={raw_text[-320:]!r}"
