@@ -551,11 +551,11 @@ def _ensure_draft(session_key) -> bool:
         logger.info("draft recovery skipped: slot was already taken")
         return False
     model_text = _last_model_text(session_key)
+    # Only the tag in the latest model reply may rebuild a draft. Recapping the
+    # chat text is deliberately disabled: a reply cut before the tag made the
+    # recap pick up the customer's name as the service and an old name from
+    # history. _draft_from_recap stays in the module but is not called here.
     recovered = _draft_from_text(model_text)
-    recovered_from = "tag"
-    if not recovered:
-        recovered_from = "recap"
-        recovered = _draft_from_recap(model_text, _recent_user_text(session_key))
     if not recovered:
         return False
     try:
@@ -563,7 +563,7 @@ def _ensure_draft(session_key) -> bool:
     except Exception as store_err:
         logger.error("draft recovery store failed: %r", store_err)
         return False
-    logger.warning("draft recovered source=%s: %s", recovered_from, "|".join(str(part) for part in session_key))
+    logger.warning("draft recovered source=tag: %s", "|".join(str(part) for part in session_key))
     return True
 
 
@@ -767,6 +767,23 @@ def _booking_sink() -> str:
     if value in BOOKING_SINKS:
         return value
     return "sheets"
+
+
+AI_MAX_TOKENS_DEFAULT = 1200
+
+
+def _ai_max_tokens() -> int:
+    """Reply length limit. AI_MAX_TOKENS is read on every call, never at import.
+
+    A truncated reply loses the trailing [BOOKING_DRAFT:...] tag, so the default
+    is high enough for a full recap plus tag. Non-numeric or < 1 means default.
+    """
+    raw = (os.getenv("AI_MAX_TOKENS") or "").strip()
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return AI_MAX_TOKENS_DEFAULT
+    return value if value >= 1 else AI_MAX_TOKENS_DEFAULT
 
 
 def _shadow_commit_row(shop_id, user_id, uid, db_state, booking):
@@ -1177,6 +1194,7 @@ async def _call_groq(
         role = "assistant" if msg["role"] == "model" else "user"
         messages.append({"role": role, "content": msg["text"]})
     messages.append({"role": "user", "content": user_message})
+    max_tokens = _ai_max_tokens()
 
     async with httpx.AsyncClient(timeout=timeout_sec) as http_client:
         for model in GROQ_PRIMARY_MODELS:
@@ -1192,12 +1210,18 @@ async def _call_groq(
                         "model": model,
                         "messages": messages,
                         "temperature": 0.3,
-                        "max_tokens": 450,
+                        "max_tokens": max_tokens,
                     },
                 )
                 res.raise_for_status()
                 data = res.json()
-                text = data["choices"][0]["message"]["content"].strip()
+                choice = data["choices"][0]
+                text = choice["message"]["content"].strip()
+                if choice.get("finish_reason") == "length":
+                    logger.warning(
+                        f"[{shop_id}] Groq ({model}) reply truncated: "
+                        f"finish_reason=length max_tokens={max_tokens}"
+                    )
                 logger.info(f"[{shop_id}] Groq ({model}) responded in {time.time() - t0:.2f}s")
                 return text
             except Exception as e:
@@ -1244,6 +1268,7 @@ async def _call_openai(
         role = "assistant" if msg["role"] == "model" else "user"
         messages.append({"role": role, "content": msg["text"]})
     messages.append({"role": "user", "content": user_message})
+    max_tokens = _ai_max_tokens()
 
     async with httpx.AsyncClient(timeout=timeout_sec) as http_client:
         for model in models:
@@ -1259,12 +1284,18 @@ async def _call_openai(
                         "model": model,
                         "messages": messages,
                         "temperature": 0.3,
-                        "max_tokens": 450,
+                        "max_tokens": max_tokens,
                     },
                 )
                 res.raise_for_status()
                 data = res.json()
-                text = (data["choices"][0]["message"]["content"] or "").strip()
+                choice = data["choices"][0]
+                text = (choice["message"]["content"] or "").strip()
+                if choice.get("finish_reason") == "length":
+                    logger.warning(
+                        f"[{shop_id}] OpenAI ({model}) reply truncated: "
+                        f"finish_reason=length max_tokens={max_tokens}"
+                    )
                 if not text:
                     logger.warning(f"[{shop_id}] OpenAI ({model}) returned empty text")
                     continue
@@ -1306,7 +1337,7 @@ async def _call_gemini_fallback(
                 config=types.GenerateContentConfig(
                     system_instruction=system_instruction,
                     temperature=0.3,
-                    max_output_tokens=450,
+                    max_output_tokens=_ai_max_tokens(),
                 ),
             )
             if response.text:

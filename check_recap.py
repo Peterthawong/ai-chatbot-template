@@ -45,8 +45,8 @@ check("chit-chat -> no draft", A._draft_from_recap(HELLO, HELLO) is None)
 KEY = ("recapshop", "U-recap")
 A.PENDING_BOOKINGS.pop(KEY, None)
 A.CHAT_HISTORIES[KEY] = [{"role": "user", "text": CUST}, {"role": "model", "text": MODEL}]
-check("ensure_draft recovers", A._ensure_draft(KEY) is True)
-check("ensure_draft stored", (A.PENDING_BOOKINGS.get(KEY) or {}).get("booking_date") == "2026-12-01", A.PENDING_BOOKINGS.get(KEY))
+check("ensure_draft refuses recap-only history", A._ensure_draft(KEY) is False)
+check("ensure_draft stores nothing from recap", KEY not in A.PENDING_BOOKINGS, A.PENDING_BOOKINGS.get(KEY))
 
 print("")
 print("FAILED:", len(FAILS))

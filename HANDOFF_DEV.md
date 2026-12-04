@@ -1,8 +1,9 @@
 # DEV HANDOFF — AI Chatbot Template (LINE OA multi-tenant)
 
-อัปเดต: 4 ธ.ค. 2026 (session 5 · รอบล่าสุด §23) · สถานะ push ดู `git status -sb` (contract ข้อ 10: ห้ามจด SHA/จำนวนที่เปลี่ยนได้)
+อัปเดต: 4 ธ.ค. 2026 (รอบล่าสุด §24) · สถานะ push ดู `git status -sb` (contract ข้อ 10: ห้ามจด SHA/จำนวนที่เปลี่ยนได้)
 Session 5: แก้ race condition "จองชนคิว" ใน `claim_booking` ด้วย `BEGIN IMMEDIATE` — ดู §22
-รอบล่าสุด: `claim_booking` ล้มต้องไม่ไปต่อที่ Sheets · `cancel_booking` ใช้วันที่ไทย — ดู §23
+รอบก่อน: `claim_booking` ล้มต้องไม่ไปต่อที่ Sheets · `cancel_booking` ใช้วันที่ไทย — ดู §23
+รอบล่าสุด (branch `session-3-draft-safety`): ห้ามกู้ร่างจองจากข้อความ + `AI_MAX_TOKENS` (default 1200) — ดู §24
 Session 4: เติม `services` ได้แล้วด้วย `set_service_duration.py` — ต้องรันบน host ที่ถือ DB (ดู §18) · `BOOKING_SINK=db` (ดู §20) · admin bookings JSON/CSV (ดู §21)
 Session 3: duration-aware slot + capacity > 1 ทำแล้ว (`services` table, `DEFAULT_SERVICE_MINUTES`, `SHOP_CAPACITY`) — ดู §17
 Phase 2 Sprint 1 ข้อ 1+2 ทำแล้ว + shadow เปิดบน prod (`SHADOW_COMMITS=1`) — ดู §13 · Sprint 2 ยกเลิกนัดทำแล้ว — ดู §14
@@ -18,7 +19,7 @@ Repo github.com/Peterthawong/ai-chatbot-template · Prod clinic-ai-bot-tl6x.onre
 main.py webhook/health/rate limit · ai_agent.py prompt+booking+memory · db.py SQLite · sheets_service.py Apps Script · config.py env ต่อร้าน
 เทสต์ (รันด้วย `python xxx.py` ทีละไฟล์): test_booking · test_cancel · test_commits · test_health
 · test_guard · test_capacity · test_db_slot · test_set_service · test_config · test_confirm · test_dates
-· test_claim_failure
+· test_claim_failure · test_draft_safety
 ผลจริง/จำนวน check ดูจาก output ของแต่ละไฟล์ — ห้ามจดจำนวนไฟล์หรือ check ลงเอกสาร (contract ข้อ 10)
 หมายเหตุ session 4: บน Windows sandbox นี้ `test_dates` ล้มที่ sqlite เปิดไฟล์ใน temp subdir (`mkdtemp`) —
 เป็นข้อจำกัดของ sandbox ไม่ใช่โค้ดแอป (ไฟล์ที่ใช้ `mkstemp` ผ่าน)
@@ -28,7 +29,8 @@ main.py webhook/health/rate limit · ai_agent.py prompt+booking+memory · db.py 
 → ledger `CANCEL` → `cancel_booking_in_sheets(action="cancel")` — ชีตเป็น best effort
 
 ask_shop_ai → `_remember_customer` → fast-path `_looks_like_confirm` + `_ensure_draft`
-`_ensure_draft` = PENDING_BOOKINGS, ถ้าไม่มี → `_draft_from_text` (แท็ก) → `_draft_from_recap` (recap + ทุกข้อความลูกค้า) → ไม่ได้ = `_MSG_NO_DRAFT`
+`_ensure_draft` = PENDING_BOOKINGS, ถ้าไม่มี → `_draft_from_text` (แท็กในคำตอบล่าสุดของโมเดลเท่านั้น) → ไม่ได้ = `_MSG_NO_DRAFT`
+(`_draft_from_recap` ยังอยู่ในโค้ดแต่ไม่ถูกเรียก — ดู §24)
 `_commit_booking` = date guard → `db.claim_booking` → Sheets → `mark_synced`/`mark_failed`
 (ถ้า `claim_booking` โยน exception = จบที่ `_MSG_FAIL_CUSTOMER` + `_MSG_FAIL_ADMIN_DB` ทันที ไม่แตะ Sheets — §23)
 reply ผ่าน `_thai_dates_in_text` → `_fix_weekday_in_text` → `_guard_risky_reply` (ข้ามเมื่อ has_booking_action)
@@ -51,9 +53,12 @@ log `shadow commits enabled=0/1` ออกตอน startup (main.py:341) แล
 `PRICE_GUARD_MODE`=warn · `MEDICAL_GUARD_MODE`=block · `BOOKING_CLAIM_GUARD_MODE`=block
 ทั้งสามเป็น `off|warn|block` อ่านตอนเรียก ไม่ใช่ตอน import · ค่าที่ไม่รู้จักตกไปที่ default ของ guard นั้น
 (`_guard_mode` normalize แล้ว — เดิมคืนค่าดิบ ทำให้ log เป็น `mode=banana`)
+`AI_MAX_TOKENS`=1200 (default) — เพดานความยาวคำตอบของทั้ง Groq/OpenAI/Gemini · อ่านตอนเรียก ไม่ใช่ตอน import ·
+ค่าไม่ใช่เลขหรือน้อยกว่า 1 → 1200
 
 ## 5. Root cause ที่แก้แล้ว (อย่าให้กลับมา)
-กดยืนยัน→ไม่พบข้อมูล = **โมเดลไม่ส่งแท็กเลย** (ไม่ใช่ regex) → กู้จาก recap
+กดยืนยัน→ไม่พบข้อมูล = **โมเดลไม่ส่งแท็กเลย** (ไม่ใช่ regex) → เคยกู้จาก recap แต่ปิดแล้ว 4 ธ.ค. 2026 (§24)
+⇒ ตอนนี้ไม่มีร่าง = `_MSG_NO_DRAFT` ไม่บันทึกนัด
 เห็น 2026-12-01 = `_booking_summary` อ่าน ISO → `_thai_date_display`
 วันผิด (พฤหัสบดี) = โมเดลเดา → `_fix_weekday_in_text` คำนวณเอง
 watchdog เงียบ = regex มองไม่เห็น hyphen U+2011 → `_phone_digits`
@@ -395,3 +400,29 @@ auth ด้วย `_require_admin_key` ตัวเดิม (ไม่สร้
 - log เดิมของ claim exception พูดว่า "falling back to sheet-only" ซึ่งไม่จริงแล้ว ⇒ เปลี่ยนเฉพาะข้อความ log
   (ไม่ใช่ข้อความถึงลูกค้า/แอดมิน) เป็น "refusing sheet-only fallback"
 - `HANDOFF_DEV.md §1` ยังไม่ระบุ `test_admin_bookings`/`test_claim_race` ที่มีอยู่จริง — รอบนี้เพิ่มเฉพาะไฟล์ใหม่ของงานนี้
+
+## 24. Draft safety — ห้ามกู้ร่างจองจากข้อความ + `AI_MAX_TOKENS` (4 ธ.ค. 2026)
+สาเหตุจาก prod: คำตอบถูกตัดกลางคำ (`max_tokens=450`) จึงไม่มีแท็ก `[BOOKING_DRAFT:...]` ปิดท้าย ·
+`_ensure_draft` จึงกู้จาก recap (`_draft_from_recap`) ทำให้ `service_name` ได้ชื่อลูกค้า (บรรทัด "ชื่อผู้รับบริการ"
+มีคำว่า "บริการ") และ `customer_name` มาจากข้อความเก่าในประวัติ ⇒ บันทึกนัดผิดและแจ้งลูกค้า/แอดมินว่าสำเร็จ
+
+ที่แก้ (เฉพาะ `ai_agent.py`):
+- `_ensure_draft` กู้ได้จาก `_draft_from_text` (แท็กในคำตอบล่าสุดของโมเดล) เท่านั้น · `_draft_from_recap` ยังอยู่ในโค้ดแต่ไม่ถูกเรียก
+  · กู้ไม่ได้ = คืน `False` ⇒ ไปทาง `_MSG_NO_DRAFT`/คำตอบปกติตามเดิม (ไม่แตะข้อความไทยหรือ prompt)
+- `_ai_max_tokens()` อ่าน `AI_MAX_TOKENS` ทุกครั้งที่เรียก (ไม่ใช่ตอน import) · default 1200 · ค่าไม่ใช่เลขหรือ < 1 → 1200
+  · ใช้กับ Groq (`max_tokens`), OpenAI (`max_tokens`), Gemini (`max_output_tokens`) แทนเลข 450 เดิม
+- Groq/OpenAI: ถ้า `finish_reason == "length"` ให้ `logger.warning` ว่าคำตอบถูกตัด (ไม่เปลี่ยนพฤติกรรมอื่น)
+
+เทสต์ใหม่ `test_draft_safety.py` (สคริปต์ `python`, `tempfile.mkstemp`, ไม่ใช้ pytest):
+- จำลองเหตุการณ์ prod: ประวัติมีข้อความเก่าที่มีคำว่า "ชื่อ" + คำตอบล่าสุดเป็นสรุปการจองแต่ไม่มีแท็ก
+  ⇒ `db.claim_booking`/`save_booking_to_sheets` ต้องไม่ถูกเรียก · ลูกค้าได้ `_MSG_NO_DRAFT`
+- แท็ก `[BOOKING_DRAFT:...]` ที่ถูกต้อง ⇒ จองสำเร็จด้วยข้อมูลตามแท็กทุกฟิลด์ (ชื่อ/เบอร์/บริการ/วัน/เวลา)
+- `AI_MAX_TOKENS`: 900→900 · "abc"→1200 · ไม่ตั้ง→1200 · "0"→1200 · อ่านซ้ำได้ค่าล่าสุด
+ผล: ก่อนแก้เทสต์ใหม่ล้มจริง (เทสต์ 1 เห็น claim/sheet ถูกเรียกด้วยข้อมูลสลับ; เทสต์ 3 ไม่มี helper) · หลังแก้ผ่าน
+
+ข้อจำกัด / ยังไม่ทำ:
+- `AI_MAX_TOKENS` ยังไม่ตั้งบน prod ⇒ ใช้ 1200 · ยังไม่ทดสอบบน prod ว่าคำตอบยาวพอที่จะมีแท็กครบทุกครั้ง
+- การตัดที่เกิดจาก provider ไม่ได้บังคับ retry/แก้ข้อความ — แค่ log ไว้ให้ตามได้ (`finish_reason=length`)
+- `test_dates`/`check_recap` รันไม่ได้ใน sandbox นี้เพราะ `mkdtemp` เปิด sqlite ไม่ได้ (ข้อจำกัดเดิม §1)
+  · `check_recap` แก้ check `ensure_draft` ให้ตรงพฤติกรรมใหม่แล้ว (ยืนยันด้วยสำเนาที่ใช้ `mkstemp`)
+- `_recent_user_text()` ไม่ถูกเรียกแล้ว (เดิมใช้เฉพาะ recap recovery) — เก็บไว้ ไม่ลบ
