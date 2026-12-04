@@ -1080,6 +1080,33 @@ async def _commit_booking(config: dict, session_key: tuple, user_id: str):
     if not draft:
         return _MSG_NO_DRAFT, None
 
+    # A draft can be rebuilt from the tag in the latest model reply, so it may
+    # carry name/phone/service values that the propose step never accepted.
+    # Reject those before any DB or Sheets call instead of booking them.
+    _bad_field = ""
+    try:
+        _, _bad_field = _validate_propose_draft(draft)
+    except Exception as validate_err:
+        _bad_field = ""
+        logger.error(f"[{shop_id}] draft validation failed: {validate_err!r}")
+    if _bad_field in ("ชื่อ", "เบอร์โทร", "บริการ"):
+        try:
+            PENDING_BOOKINGS.pop(session_key, None)
+            logger.warning(f"[{shop_id}] draft rejected field={_bad_field}")
+        except Exception as clear_err:
+            logger.error(f"[{shop_id}] draft clear failed: {clear_err!r}")
+        try:
+            _history = CHAT_HISTORIES.get(session_key, []) or []
+            _updated = [dict(entry) for entry in _history]
+            for _entry in reversed(_updated):
+                if _entry.get("role") == "model":
+                    _entry["text"] = _strip_draft_tag(str(_entry.get("text") or ""))
+                    break
+            CHAT_HISTORIES[session_key] = _updated
+        except Exception as history_err:
+            logger.error(f"[{shop_id}] draft tag clear failed: {history_err!r}")
+        return _MSG_PROPOSE_BAD_FIELD % {"field": _bad_field}, None
+
     booking = dict(draft)
     raw_date = str(booking.get("booking_date", "")).strip()
     raw_time = str(booking.get("booking_time", "")).strip()
