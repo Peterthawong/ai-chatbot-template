@@ -1,7 +1,8 @@
 # DEV HANDOFF — AI Chatbot Template (LINE OA multi-tenant)
 
-อัปเดต: 4 ธ.ค. 2026 (session 5) · สถานะ push ดู `git status -sb` (contract ข้อ 10: ห้ามจด SHA/จำนวนที่เปลี่ยนได้)
+อัปเดต: 4 ธ.ค. 2026 (session 5 · รอบล่าสุด §23) · สถานะ push ดู `git status -sb` (contract ข้อ 10: ห้ามจด SHA/จำนวนที่เปลี่ยนได้)
 Session 5: แก้ race condition "จองชนคิว" ใน `claim_booking` ด้วย `BEGIN IMMEDIATE` — ดู §22
+รอบล่าสุด: `claim_booking` ล้มต้องไม่ไปต่อที่ Sheets · `cancel_booking` ใช้วันที่ไทย — ดู §23
 Session 4: เติม `services` ได้แล้วด้วย `set_service_duration.py` — ต้องรันบน host ที่ถือ DB (ดู §18) · `BOOKING_SINK=db` (ดู §20) · admin bookings JSON/CSV (ดู §21)
 Session 3: duration-aware slot + capacity > 1 ทำแล้ว (`services` table, `DEFAULT_SERVICE_MINUTES`, `SHOP_CAPACITY`) — ดู §17
 Phase 2 Sprint 1 ข้อ 1+2 ทำแล้ว + shadow เปิดบน prod (`SHADOW_COMMITS=1`) — ดู §13 · Sprint 2 ยกเลิกนัดทำแล้ว — ดู §14
@@ -17,6 +18,7 @@ Repo github.com/Peterthawong/ai-chatbot-template · Prod clinic-ai-bot-tl6x.onre
 main.py webhook/health/rate limit · ai_agent.py prompt+booking+memory · db.py SQLite · sheets_service.py Apps Script · config.py env ต่อร้าน
 เทสต์ (รันด้วย `python xxx.py` ทีละไฟล์): test_booking · test_cancel · test_commits · test_health
 · test_guard · test_capacity · test_db_slot · test_set_service · test_config · test_confirm · test_dates
+· test_claim_failure
 ผลจริง/จำนวน check ดูจาก output ของแต่ละไฟล์ — ห้ามจดจำนวนไฟล์หรือ check ลงเอกสาร (contract ข้อ 10)
 หมายเหตุ session 4: บน Windows sandbox นี้ `test_dates` ล้มที่ sqlite เปิดไฟล์ใน temp subdir (`mkdtemp`) —
 เป็นข้อจำกัดของ sandbox ไม่ใช่โค้ดแอป (ไฟล์ที่ใช้ `mkstemp` ผ่าน)
@@ -28,6 +30,7 @@ main.py webhook/health/rate limit · ai_agent.py prompt+booking+memory · db.py 
 ask_shop_ai → `_remember_customer` → fast-path `_looks_like_confirm` + `_ensure_draft`
 `_ensure_draft` = PENDING_BOOKINGS, ถ้าไม่มี → `_draft_from_text` (แท็ก) → `_draft_from_recap` (recap + ทุกข้อความลูกค้า) → ไม่ได้ = `_MSG_NO_DRAFT`
 `_commit_booking` = date guard → `db.claim_booking` → Sheets → `mark_synced`/`mark_failed`
+(ถ้า `claim_booking` โยน exception = จบที่ `_MSG_FAIL_CUSTOMER` + `_MSG_FAIL_ADMIN_DB` ทันที ไม่แตะ Sheets — §23)
 reply ผ่าน `_thai_dates_in_text` → `_fix_weekday_in_text` → `_guard_risky_reply` (ข้ามเมื่อ has_booking_action)
 DB = source of truth, ชีต = ปลายทาง (ชีตล่มคิวไม่หาย)
 
@@ -188,7 +191,8 @@ commits: `bf4acc3` (db + sheets) · `1e16ef7` (ai_agent + test_cancel)
 
 ยังไม่ทำ / ข้อจำกัด:
 1. Apps Script ยังไม่รองรับ `action: "cancel"` ⇒ บน prod ชีตยังมีแถวค้างจนแอดมินลบมือ (ทุกครั้งจะได้ alert)
-2. ยกเลิกได้เฉพาะนัดที่ `booking_date >= วันนี้` (UTC) — นัดวันนี้ตามเวลาไทยอาจยกเลิกไม่ได้ถ้า UTC ยังเป็นเมื่อวาน
+2. ~~ยกเลิกได้เฉพาะนัดที่ `booking_date >= วันนี้` (UTC)~~ **ปิดแล้ว** — ค่าเริ่มต้น "วันนี้" เปลี่ยนเป็นเวลาไทย
+   (UTC+7) แล้ว · `today` ที่ผู้เรียกส่งมายังใช้ตามเดิม — §23
 3. ไม่มีการยืนยันก่อนยกเลิก (ลูกค้าพิมพ์ "ยกเลิก" = ยกเลิกทันที) — เสี่ยงยกเลิกผิดนัด
 4. `cancel_booking` เลือกจาก `user_id` เท่านั้น ⇒ ถ้าผู้ใช้มีหลายนัด จะยกเลิกนัดแรกเสมอ ระบุเจาะจงไม่ได้
 
@@ -366,3 +370,28 @@ auth ด้วย `_require_admin_key` ตัวเดิม (ไม่สร้
 - `sqlite3.connect(timeout=10.0)` เป็นตัวรอ; ถ้าคิวเขียนค้างเกิน 10 วินาทีผู้เรียกจะได้ `OperationalError:
   database is locked` — ยังไม่มี retry/แปลงเป็น `slot_taken` (ไม่พบในการทดสอบ)
 - ไม่ได้ทดสอบบน prod และไม่ได้วัด throughput ภายใต้ภาระจริง
+
+## 23. Claim failure ต้องไม่จองทางอ้อม + cancel ใช้วันที่ไทย (4 ธ.ค. 2026)
+ข้อ A — `ai_agent._commit_booking`:
+- ปัญหา: `except` ของ `db.claim_booking` แค่ log แล้วไปต่อที่ `save_booking_to_sheets`
+  ⇒ ทั้งที่ไม่ได้เช็กคิวว่างและ `uid` ว่าง ระบบยังเขียนชีตและบอกลูกค้าว่า "บันทึกการจองคิวเรียบร้อย"
+- แก้: ใน `except` ให้ log, ล้าง `PENDING_BOOKINGS` แล้ว `return _MSG_FAIL_CUSTOMER, (_MSG_FAIL_ADMIN_DB % {...})`
+  ทันที ⇒ ไม่เรียก `save_booking_to_sheets`, ไม่มี `mark_synced`/`mark_failed` (ไม่มี uid) และไม่แตะข้อความไทย
+- ผลกับ sink: `BOOKING_SINK=sheets` คือเส้นทางที่เปลี่ยน (เดิมไปต่อที่ชีต) · `BOOKING_SINK=db` เดิมคืน `_MSG_FAIL_*` อยู่แล้ว
+
+ข้อ B — `db.cancel_booking`:
+- ปัญหา: ค่าเริ่มต้น "วันนี้" เป็น UTC ⇒ ช่วงเที่ยงคืนถึง 07:00 เวลาไทย วันที่เพี้ยนไปหนึ่งวัน
+- แก้: ใช้ `_THAI_TZ` = UTC+7 กับ `datetime.now(...)` · พารามิเตอร์ `today` ที่ผู้เรียกส่งมาไม่เปลี่ยน
+
+เทสต์ใหม่ `test_claim_failure.py` (สคริปต์ `python`, `tempfile.mkstemp`, ไม่ใช้ pytest):
+- claim exception: ชีตไม่ถูกเรียก · ลูกค้าได้ `_MSG_FAIL_CUSTOMER` และไม่มีประโยคสำเร็จ · แอดมินได้ `_MSG_FAIL_ADMIN_DB` · draft ถูกล้าง
+- cancel default: จำลองเวลา 01:00 น. เวลาไทย (ซึ่งยังเป็นเมื่อวานตาม UTC) แล้วต้องยกเลิกนัดของ "วันไทย"
+  และไม่ยกเลิกนัดของวัน UTC ที่เป็นอดีตแล้ว
+- cancel ที่ส่ง `today` เอง: ค่าที่ส่งยังชนะเวลาไทย
+- ผล: ก่อนแก้เทสต์ใหม่ล้มจริง (ข้อย่อยทั้ง A และ B) · หลังแก้ผ่าน · เทสต์เดิมผ่านทั้งหมด
+  ยกเว้น `test_dates` ที่ล้มด้วยข้อจำกัด sandbox เดิม (`mkdtemp` — §1) ไม่เกี่ยวกับการแก้ครั้งนี้
+
+สังเกตแต่ไม่ได้แก้:
+- log เดิมของ claim exception พูดว่า "falling back to sheet-only" ซึ่งไม่จริงแล้ว ⇒ เปลี่ยนเฉพาะข้อความ log
+  (ไม่ใช่ข้อความถึงลูกค้า/แอดมิน) เป็น "refusing sheet-only fallback"
+- `HANDOFF_DEV.md §1` ยังไม่ระบุ `test_admin_bookings`/`test_claim_race` ที่มีอยู่จริง — รอบนี้เพิ่มเฉพาะไฟล์ใหม่ของงานนี้

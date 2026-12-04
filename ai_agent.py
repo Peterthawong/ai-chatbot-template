@@ -1065,7 +1065,11 @@ async def _commit_booking(config: dict, session_key: tuple, user_id: str):
         if uid:
             _remember_customer(shop_id, user_id, booking)
     except Exception as e:
-        logger.error(f"[{shop_id}] DB claim failed, falling back to sheet-only: {e!r}")
+        logger.error(f"[{shop_id}] DB claim failed, refusing sheet-only fallback: {e!r}")
+        PENDING_BOOKINGS.pop(session_key, None)
+        return _MSG_FAIL_CUSTOMER, (
+            _MSG_FAIL_ADMIN_DB % {"shop": shop_name, "summary": summary}
+        )
 
     _shadow_on = _shadow_commits_enabled()
     logger.info(f"[{shop_id}] shadow commits enabled={int(_shadow_on)} (env SHADOW_COMMITS)")

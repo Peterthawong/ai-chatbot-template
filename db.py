@@ -11,6 +11,7 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 DB_ENV = os.getenv("BOOKING_DB_PATH", "").strip()
+_THAI_TZ = timezone(timedelta(hours=7))
 
 
 def _resolve_db_path() -> Path:
@@ -639,7 +640,7 @@ def cancel_booking(shop_id: str, user_id: str, today: str = "") -> dict | None:
     user has no upcoming booking. Cancelled rows stay in the table so the
     ledger and the sheet can be reconciled; _slot_taken ignores them.
     """
-    day = (today or "").strip() or datetime.now(timezone.utc).date().isoformat()
+    day = (today or "").strip() or datetime.now(_THAI_TZ).date().isoformat()
     with _connect() as conn:
         row = conn.execute(
             "SELECT * FROM bookings WHERE shop_id = ? AND user_id = ?"
