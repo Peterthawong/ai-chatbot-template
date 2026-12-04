@@ -127,7 +127,7 @@ INNER JOIN (
 
 
 @contextmanager
-def _connect():
+def _connect(write_lock: bool = False):
     global _READY
     if not _READY:
         _init_schema()
@@ -137,6 +137,8 @@ def _connect():
     try:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys = ON")
+        if write_lock:
+            conn.execute("BEGIN IMMEDIATE")
         yield conn
         conn.commit()
     finally:
@@ -149,6 +151,7 @@ def _init_schema() -> None:
     conn = sqlite3.connect(str(DB_PATH), timeout=10.0)
     try:
         conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
         conn.commit()
     finally:
@@ -282,7 +285,7 @@ def claim_booking(shop_id: str, user_id: str, booking: dict) -> tuple:
     """
     uid = make_booking_uid(shop_id, user_id, booking)
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    with _connect() as conn:
+    with _connect(write_lock=True) as conn:
         row = conn.execute("SELECT status FROM bookings WHERE booking_uid = ?", (uid,)).fetchone()
         if row is None:
             _slot_date = str(booking.get("booking_date", "")).strip()

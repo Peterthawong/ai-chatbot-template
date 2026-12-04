@@ -1,6 +1,7 @@
 # DEV HANDOFF — AI Chatbot Template (LINE OA multi-tenant)
 
-อัปเดต: 3 ธ.ค. 2026 (session 4) · สถานะ push ดู `git status -sb` (contract ข้อ 10: ห้ามจด SHA/จำนวนที่เปลี่ยนได้)
+อัปเดต: 4 ธ.ค. 2026 (session 5) · สถานะ push ดู `git status -sb` (contract ข้อ 10: ห้ามจด SHA/จำนวนที่เปลี่ยนได้)
+Session 5: แก้ race condition "จองชนคิว" ใน `claim_booking` ด้วย `BEGIN IMMEDIATE` — ดู §22
 Session 4: เติม `services` ได้แล้วด้วย `set_service_duration.py` — ต้องรันบน host ที่ถือ DB (ดู §18) · `BOOKING_SINK=db` (ดู §20) · admin bookings JSON/CSV (ดู §21)
 Session 3: duration-aware slot + capacity > 1 ทำแล้ว (`services` table, `DEFAULT_SERVICE_MINUTES`, `SHOP_CAPACITY`) — ดู §17
 Phase 2 Sprint 1 ข้อ 1+2 ทำแล้ว + shadow เปิดบน prod (`SHADOW_COMMITS=1`) — ดู §13 · Sprint 2 ยกเลิกนัดทำแล้ว — ดู §14
@@ -336,3 +337,32 @@ auth ด้วย `_require_admin_key` ตัวเดิม (ไม่สร้
   ⇒ ยังไม่จำกัด field; ถ้าใช้กับข้อมูลลูกค้าจริงควรคัดเฉพาะคอลัมน์ที่จำเป็น
 - ไม่มี pagination (LIMIT สูงสุด 1000) และไม่มี filter ตามวันที่/สถานะอื่น
 - CSV ยังไม่ sanitize formula injection: ค่าที่ขึ้นต้นด้วย `=` `+` `-` `@` อาจถูก Excel ตีความเป็นสูตร
+
+## 22. Session 5 — กันจองชนคิวใน `claim_booking` (4 ธ.ค. 2026)
+ปัญหา: `claim_booking` เช็ก `_slot_taken` แล้วค่อย INSERT โดยไม่มี write lock ⇒ สองคำขอช่วงเวลาเดียวกัน
+ผ่านการเช็กทั้งคู่ก่อนใครบันทึก แล้วจองซ้อนกัน (พิสูจน์ด้วยเทสต์ก่อนแก้: ได้ `new` สองครั้ง หรือ thread หนึ่ง
+โดน `database is locked` แทนที่จะได้ `slot_taken`)
+
+ที่แก้ (เฉพาะ `db.py`):
+- `_connect(write_lock=False)` เพิ่มพารามิเตอร์; ถ้าเป็น `True` สั่ง `BEGIN IMMEDIATE` หลัง PRAGMA
+  และก่อน SELECT ใด ๆ ⇒ ล็อกการเขียนตั้งแต่ต้น transaction
+- `_init_schema` ตั้ง `PRAGMA journal_mode=WAL` ครั้งเดียวตอนสร้าง/ตรวจ schema ⇒ การเปลี่ยนโหมด
+  delete→WAL ไม่ไปแข่งกับ claim_booking รอบแรก ๆ (เดิมเทสต์เจอ `database is locked` ที่ PRAGMA นี้
+  เมื่อสอง thread เริ่มพร้อมกันหลัง `init_db`)
+- `claim_booking` เรียก `_connect(write_lock=True)` ⇒ ทั้งจุดจองใหม่และจุดเปิดนัดที่ถูกยกเลิกกลับมาใหม่
+  อยู่ใต้ล็อกเดียวกัน ⇒ thread ที่สองรอจน commit แล้วเห็นว่าคิวเต็มและได้ `slot_taken`
+- ฟังก์ชันอื่นของ `db.py` ยังเรียก `_connect()` แบบเดิม (ไม่มี write lock) — ค่าที่คืนและรูปแบบ `(uid, state)` ไม่เปลี่ยน
+
+เทสต์: `test_claim_race.py` (สคริปต์ `python`, ใช้ `tempfile.mkstemp`, `SHOP_CAPACITY=1`)
+- บังคับสอง thread ให้ผ่าน `_slot_taken` พร้อมกันด้วยตัวห่อ + `threading.Barrier(2)` timeout สั้น
+- สอง thread ธรรมดาซ้ำหลายรอบด้วยช่วงเวลาไม่ซ้ำ
+- `SHOP_CAPACITY=2` กับสาม thread ต้องสำเร็จสองและ `slot_taken` หนึ่ง
+ผล: ก่อนแก้เทสต์ล้มจริง · หลังแก้ผ่าน · เทสต์เดิมผ่านทั้งหมด ยกเว้น `test_dates` ที่ยังล้มด้วย
+ข้อจำกัด sandbox เดิม (`mkdtemp` เปิด sqlite ไม่ได้ — §1) ไม่เกี่ยวกับการแก้ครั้งนี้
+
+ข้อจำกัด / ยังไม่ทำ:
+- `BEGIN IMMEDIATE` ล็อก writer ทั้งไฟล์ (WAL เขียนได้ทีละ writer) ⇒ การจองของทุกร้าน serialize กัน
+  ยอมรับได้เพราะ transaction สั้น แต่ถ้าโตต้องแยกคิว/ลดขอบเขต
+- `sqlite3.connect(timeout=10.0)` เป็นตัวรอ; ถ้าคิวเขียนค้างเกิน 10 วินาทีผู้เรียกจะได้ `OperationalError:
+  database is locked` — ยังไม่มี retry/แปลงเป็น `slot_taken` (ไม่พบในการทดสอบ)
+- ไม่ได้ทดสอบบน prod และไม่ได้วัด throughput ภายใต้ภาระจริง
