@@ -973,7 +973,7 @@ def _validate_propose_draft(draft: dict):
         "service_name": service,
         "booking_date": parsed_date.isoformat(),
         "booking_time": parsed_time,
-        "note": str(draft.get("note") or "").strip() or "-",
+        "note": str(draft.get("note") or "").strip()[:200] or "-",
     }, ""
 
 
@@ -1750,6 +1750,13 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
             )
             raw_text = _guarded_text
     if propose_retry_required:
+        # The customer is asked to send the details again, so the previous draft
+        # must not survive. Otherwise the next "confirm" would commit stale data.
+        try:
+            PENDING_BOOKINGS.pop(session_key, None)
+            logger.warning(f"[{shop_id}] propose retry: stale draft cleared")
+        except Exception as clear_err:
+            logger.error(f"[{shop_id}] propose retry: stale draft clear FAILED: {clear_err!r}")
         return _MSG_PROPOSE_RETRY, booking_alert_to_admin, handover_alert_to_admin
     reply_text = raw_text if raw_text else "ขออภัยค่ะ ระบบไม่สามารถประมวลผลคำตอบได้ในขณะนี้"
     return reply_text, booking_alert_to_admin, handover_alert_to_admin

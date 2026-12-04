@@ -1,7 +1,8 @@
 # DEV HANDOFF — AI Chatbot Template (LINE OA multi-tenant)
 
-อัปเดต: 4 ธ.ค. 2026 (รอบล่าสุด §25) · สถานะ push ดู `git status -sb` (contract ข้อ 10: ห้ามจด SHA/จำนวนที่เปลี่ยนได้)
+อัปเดต: 4 ธ.ค. 2026 (รอบล่าสุด §26) · สถานะ push ดู `git status -sb` (contract ข้อ 10: ห้ามจด SHA/จำนวนที่เปลี่ยนได้)
 รอบล่าสุด (branch `session-4a-propose-booking`): โมเดลเรียก `propose_booking` แทนการพิมพ์แท็ก + โค้ดตรวจ/สรุปร่างเอง — ดู §25
+รอบนี้ (§26 ต่อจาก §25 บน branch เดียวกัน): ล้างร่างเก่าเมื่อเข้าเส้นทาง propose retry + จำกัด note ไม่เกิน 200 ตัวอักษร — ดู §26
 Session 5: แก้ race condition "จองชนคิว" ใน `claim_booking` ด้วย `BEGIN IMMEDIATE` — ดู §22
 รอบก่อน: `claim_booking` ล้มต้องไม่ไปต่อที่ Sheets · `cancel_booking` ใช้วันที่ไทย — ดู §23
 รอบก่อนหน้า (branch `session-3-draft-safety`): ห้ามกู้ร่างจองจากข้อความ + `AI_MAX_TOKENS` (default 1200) — ดู §24
@@ -474,3 +475,24 @@ end-to-end tool call → "ยืนยัน" → `db.claim_booking` ได้�
 - ประวัติแชท (`chat_history`) ยังเก็บ raw model text (รวมแท็ก) ไม่ใช่ข้อความสรุปที่ลูกค้าเห็นจริง — เหมือนก่อนงานนี้
 - ปุ่มยืนยันยังเป็นงาน session ถัดไป (งานนี้ใช้การพิมพ์ "ยืนยัน" แบบเดิม)
 - `test_dates`/`check_recap` ยังรันไม่ได้ใน sandbox (`mkdtemp` — §1) ไม่เกี่ยวกับงานนี้
+
+## 26. Session 4a (ต่อ) — ล้างร่างเก่าตอน retry + จำกัดความยาว note (4 ธ.ค. 2026)
+ที่แก้ (เฉพาะ `ai_agent.py`):
+- `ask_shop_ai`: เมื่อตั้ง `propose_retry_required` (enable_booking + ไม่มี tool call/แท็ก + มีเบอร์ + "ยืนยัน" + "เวลา"/"วันที่")
+  ล้างร่างของ session ด้วย `PENDING_BOOKINGS.pop(session_key, None)` ก่อนคืน `_MSG_PROPOSE_RETRY`
+  ครอบ try/except + log เพื่อไม่ให้ exception ทำให้ข้อความไม่ถึงลูกค้า
+  ⇒ ลูกค้าพิมพ์ "ยืนยัน" ต่อ = `_MSG_NO_DRAFT` ไม่ใช่จองข้อมูลเก่า (เช่น 16:00 ที่ค้างอยู่)
+- `_validate_propose_draft`: `note` ถูกตัดเหลือไม่เกิน 200 ตัวอักษร (ตัดส่วนเกิน ไม่ถือว่าผิดช่อง)
+  · ไม่เปลี่ยนข้อความไทย/`_ensure_draft`/`_commit_booking`/`_looks_like_confirm`/guard/prompt
+
+เทสต์ใหม่ `test_propose_fix.py` (สคริปต์ `python`, `tempfile.mkstemp`, mock `httpx.AsyncClient`, ไม่ยิง API จริง):
+- F1: ร่างเก่า 16:00 ค้าง + โมเดลตอบสรุปมีเบอร์/"ยืนยัน"/"เวลา 17:00" ไม่มี tool call/แท็ก ⇒ ได้ `_MSG_PROPOSE_RETRY`
+  และ `PENDING_BOOKINGS` ว่าง · พิมพ์ "ยืนยัน" ต่อ ⇒ `db.claim_booking`/`save_booking_to_sheets` ไม่ถูกเรียก + ได้ `_MSG_NO_DRAFT`
+- F2: tool call ที่ note 500 ตัวอักษร ⇒ ร่างที่เก็บ note ยาวไม่เกิน 200 และฟิลด์อื่นถูกต้อง
+ผล: ก่อนแก้ล้มจริง (F1 จองข้อมูลเก่า 16:00 · F2 note ยัง 500) · หลังแก้ผ่าน · เทสต์เดิมผ่านทั้งหมด
+ยกเว้น `test_dates`/`check_recap` ที่ล้มด้วยข้อจำกัด sandbox เดิม (`mkdtemp` — §1) ไม่เกี่ยวกับงานนี้
+
+ข้อจำกัด / ยังไม่ทำ:
+- ยังไม่ทดสอบกับผู้ให้บริการจริง (ห้ามยิง API) — เหตุการณ์ prod คือโมเดลตอบสรุปโดยไม่เรียก tool
+- การล้างร่างเกิดเฉพาะเส้นทาง `propose_retry_required` ไม่ครอบเส้นทางอื่น (เช่น โมเดลตอบสรุปที่ไม่มีเบอร์)
+- `note` ที่ถูกตัดไม่แจ้งลูกค้า/แอดมินว่าถูกตัด (ตามสเปก: ไม่ถือว่าผิดช่อง)
