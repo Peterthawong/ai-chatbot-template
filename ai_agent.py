@@ -667,6 +667,10 @@ _MSG_FAIL_CUSTOMER = "ขออภัยค่ะ ระบบบันทึก
 _MSG_DUPLICATE_CUSTOMER = "\u0e04\u0e34\u0e27\u0e19\u0e35\u0e49\u0e16\u0e39\u0e01\u0e1a\u0e31\u0e19\u0e17\u0e36\u0e01\u0e44\u0e27\u0e49\u0e41\u0e25\u0e49\u0e27\u0e04\u0e48\u0e30 \U0001f64f\n\u0e23\u0e30\u0e1a\u0e1a\u0e44\u0e14\u0e49\u0e23\u0e31\u0e1a\u0e01\u0e32\u0e23\u0e08\u0e2d\u0e07\u0e19\u0e35\u0e49\u0e01\u0e48\u0e2d\u0e19\u0e2b\u0e19\u0e49\u0e32\u0e19\u0e35\u0e49\u0e41\u0e25\u0e49\u0e27 \u0e40\u0e08\u0e49\u0e32\u0e2b\u0e19\u0e49\u0e32\u0e17\u0e35\u0e48\u0e08\u0e30\u0e15\u0e34\u0e14\u0e15\u0e48\u0e2d\u0e01\u0e25\u0e31\u0e1a\u0e40\u0e1e\u0e37\u0e48\u0e2d\u0e22\u0e37\u0e19\u0e22\u0e31\u0e19\u0e2d\u0e35\u0e01\u0e04\u0e23\u0e31\u0e49\u0e07\u0e19\u0e30\u0e04\u0e30"
 _MSG_PENDING_ADMIN = "\u26a0\ufe0f \u0e1a\u0e31\u0e19\u0e17\u0e36\u0e01\u0e04\u0e34\u0e27\u0e43\u0e19\u0e23\u0e30\u0e1a\u0e1a\u0e41\u0e25\u0e49\u0e27 \u0e41\u0e15\u0e48\u0e2a\u0e48\u0e07\u0e40\u0e02\u0e49\u0e32 Google Sheets \u0e44\u0e21\u0e48\u0e2a\u0e33\u0e40\u0e23\u0e47\u0e08 [%(shop)s]\n%(summary)s\n\u0e2a\u0e32\u0e40\u0e2b\u0e15\u0e38: %(error)s\n\u0e23\u0e30\u0e1a\u0e1a\u0e08\u0e30\u0e25\u0e2d\u0e07\u0e2a\u0e48\u0e07\u0e43\u0e2b\u0e21\u0e48\u0e2d\u0e31\u0e15\u0e42\u0e19\u0e21\u0e31\u0e15\u0e34 \u0e01\u0e23\u0e38\u0e13\u0e32\u0e15\u0e23\u0e27\u0e08\u0e2a\u0e2d\u0e1a\u0e0a\u0e35\u0e15\u0e14\u0e49\u0e27\u0e22\u0e04\u0e23\u0e31\u0e1a"
 _MSG_NO_DRAFT = 'ไม่พบข้อมูลการจองที่รอยืนยันค่ะ กรุณาแจ้งชื่อ เบอร์โทร บริการ และวัน-เวลาที่ต้องการอีกครั้งนะคะ'
+_MSG_PROPOSE_INTRO = "ขอทวนรายละเอียดการจองคิวให้ตรวจสอบนะคะ"
+_MSG_PROPOSE_ASK_CONFIRM = 'หากข้อมูลทั้งหมดถูกต้อง กรุณาพิมพ์คำว่า "ยืนยัน" เพื่อบันทึกคิว หรือแจ้งสิ่งที่ต้องการแก้ไขได้เลยค่ะ'
+_MSG_PROPOSE_BAD_FIELD = "ขออภัยค่ะ ข้อมูล%(field)sยังไม่ถูกต้อง รบกวนแจ้งข้อมูลนี้ใหม่อีกครั้งนะคะ 🙏"
+_MSG_PROPOSE_RETRY = "ขออภัยค่ะ ระบบยังบันทึกรายละเอียดการจองไม่สำเร็จ รบกวนพิมพ์ ชื่อ เบอร์โทร บริการ วัน และเวลา ในข้อความเดียวอีกครั้งนะคะ 🙏"
 _MSG_SUMMARY = 'ชื่อลูกค้า: %(name)s\nเบอร์โทร: %(phone)s\nบริการ: %(service)s\nวัน-เวลา: %(date)s เวลา %(time)s\nหมายเหตุ: %(note)s'
 _MSG_PENDING_NOTE = '- มีรายการจองที่รอยืนยันอยู่แล้ว ข้อมูลคือ: %(data)s\n- หากลูกค้ายืนยัน (เช่น "ยืนยัน", "โอเค", "ตกลง", "ใช่", "ได้เลย") ให้ตอบสั้น ๆ ว่ากำลังบันทึกคิวให้ และแนบแท็ก [BOOKING_CONFIRM] ไว้บรรทัดสุดท้าย\n- หากลูกค้าขอแก้ไขหรือเปลี่ยนข้อมูล ให้ถามเฉพาะช่องที่ต้องแก้ แล้วแนบแท็ก [BOOKING_DRAFT:...] ใหม่ทั้งก้อน\n- ห้ามถามชื่อ-เบอร์ซ้ำ หากมีข้อมูลอยู่ในรายการที่รอยืนยันแล้ว'
 
@@ -929,6 +933,50 @@ def _booking_summary(b: dict) -> str:
     }
 
 
+def _validate_propose_draft(draft: dict):
+    """Validate and normalize a booking draft before it is stored.
+
+    Returns (normalized_draft, "") when every field is usable, otherwise
+    (None, first_bad_field_label). The labels match _MSG_PROPOSE_BAD_FIELD and
+    are checked in the order the customer gave the data: name, phone, service,
+    date, time. Date rules are the same as _commit_booking: the date must parse,
+    must not be in the past (Thai date) and must not exceed BOOKING_MAX_DAYS_AHEAD
+    when BOOKING_DATE_GUARD is on.
+    """
+    name = str(draft.get("customer_name") or "").strip()
+    if not 2 <= len(name) <= 60:
+        return None, "ชื่อ"
+
+    phone = _digits_only(str(draft.get("phone") or ""))
+    if not phone.startswith("0") or len(phone) not in (9, 10):
+        return None, "เบอร์โทร"
+
+    service = str(draft.get("service_name") or "").strip()
+    if not service or len(service) > 80:
+        return None, "บริการ"
+
+    parsed_date = _parse_booking_date(str(draft.get("booking_date") or ""))
+    if parsed_date is None:
+        return None, "วันที่"
+    if BOOKING_DATE_GUARD:
+        today = datetime.now(THAI_TZ).date()
+        if parsed_date < today or parsed_date > today + timedelta(days=BOOKING_MAX_DAYS_AHEAD):
+            return None, "วันที่"
+
+    parsed_time = _parse_booking_time(str(draft.get("booking_time") or ""))
+    if parsed_time is None:
+        return None, "เวลา"
+
+    return {
+        "customer_name": name,
+        "phone": phone,
+        "service_name": service,
+        "booking_date": parsed_date.isoformat(),
+        "booking_time": parsed_time,
+        "note": str(draft.get("note") or "").strip() or "-",
+    }, ""
+
+
 _MSG_CANCEL_OK_CUSTOMER = "ยกเลิกนัดเรียบร้อยแล้วค่ะ 🙏\n\n%(summary)s\n\nขอบคุณที่แจ้งล่วงหน้าค่ะ"
 _MSG_CANCEL_NONE_CUSTOMER = "ไม่พบนัดที่สามารถยกเลิกได้ค่ะ 🙏\nกรุณาติดต่อเจ้าหน้าที่เพื่อตรวจสอบอีกครั้งนะคะ"
 _MSG_CANCEL_ADMIN = "⚠️ ลูกค้ายกเลิกนัด [%(shop)s]\n%(summary)s\n%(note)s"
@@ -1181,6 +1229,83 @@ async def _commit_booking(config: dict, session_key: tuple, user_id: str):
     )
 
 
+PROPOSE_BOOKING_TOOL_NAME = "propose_booking"
+AI_BOOKING_TOOL_OFF_VALUES = ("0", "false", "off", "no")
+
+
+def _ai_booking_tool_enabled() -> bool:
+    """AI_BOOKING_TOOL is read on every call, never at import.
+
+    Unset or blank means enabled (default "1"); 0/false/off/no turns the tool
+    off and keeps only the legacy [BOOKING_DRAFT] tag path.
+    """
+    raw = os.getenv("AI_BOOKING_TOOL")
+    if raw is None or not raw.strip():
+        return True
+    return raw.strip().lower() not in AI_BOOKING_TOOL_OFF_VALUES
+
+
+def _propose_booking_tool() -> dict:
+    """OpenAI-compatible function schema for propose_booking."""
+    return {
+        "type": "function",
+        "function": {
+            "name": PROPOSE_BOOKING_TOOL_NAME,
+            "description": (
+                "บันทึกรายละเอียดการจองคิวเมื่อลูกค้าให้ข้อมูลครบทั้ง 5 อย่าง "
+                "(ชื่อ เบอร์โทร บริการ วันที่ เวลา) ระบบจะสรุปให้ลูกค้าเอง"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "customer_name": {"type": "string", "description": "ชื่อลูกค้า"},
+                    "phone": {"type": "string", "description": "เบอร์โทรศัพท์ของลูกค้า"},
+                    "service_name": {"type": "string", "description": "บริการที่ต้องการจอง"},
+                    "booking_date": {"type": "string", "description": "วันที่จอง รูปแบบ YYYY-MM-DD ปี ค.ศ."},
+                    "booking_time": {"type": "string", "description": "เวลาจอง รูปแบบ HH:MM"},
+                    "note": {"type": "string", "description": "หมายเหตุเพิ่มเติม (ไม่บังคับ)"},
+                },
+                "required": ["customer_name", "phone", "service_name", "booking_date", "booking_time"],
+            },
+        },
+    }
+
+
+def _booking_draft_tag_from_tool_calls(tool_calls, shop_id: str) -> str:
+    """Turn the last valid propose_booking call into the existing tag format.
+
+    The rest of the reply pipeline already understands [BOOKING_DRAFT:...], so
+    the tool output is appended to the model text in that shape. A call with
+    unreadable arguments or another function name is skipped with a warning and
+    never raises. When the model calls the tool more than once the last valid
+    call wins.
+    """
+    tag = ""
+    for call in tool_calls or []:
+        if not isinstance(call, dict):
+            logger.warning(f"[{shop_id}] tool call skipped: not an object")
+            continue
+        function = call.get("function")
+        if not isinstance(function, dict):
+            logger.warning(f"[{shop_id}] tool call skipped: no function object")
+            continue
+        name = function.get("name")
+        if name != PROPOSE_BOOKING_TOOL_NAME:
+            logger.warning(f"[{shop_id}] tool call skipped: unexpected name={name!r}")
+            continue
+        arguments = function.get("arguments")
+        try:
+            parsed = json.loads(arguments) if isinstance(arguments, str) else arguments
+        except Exception as e:
+            logger.warning(f"[{shop_id}] propose_booking arguments are not valid JSON: {e!r}")
+            continue
+        if not isinstance(parsed, dict):
+            logger.warning(f"[{shop_id}] propose_booking arguments are not a JSON object")
+            continue
+        tag = "[BOOKING_DRAFT:%s]" % json.dumps(parsed, ensure_ascii=False)
+    return tag
+
+
 async def _call_groq(
     groq_api_key: str,
     system_instruction: str,
@@ -1188,6 +1313,7 @@ async def _call_groq(
     user_message: str,
     shop_id: str,
     timeout_sec: float = 8.0,
+    enable_booking_tool: bool = False,
 ) -> str | None:
     messages = [{"role": "system", "content": system_instruction}]
     for msg in history:
@@ -1195,28 +1321,41 @@ async def _call_groq(
         messages.append({"role": role, "content": msg["text"]})
     messages.append({"role": "user", "content": user_message})
     max_tokens = _ai_max_tokens()
+    use_tools = bool(enable_booking_tool) and _ai_booking_tool_enabled()
 
     async with httpx.AsyncClient(timeout=timeout_sec) as http_client:
         for model in GROQ_PRIMARY_MODELS:
             try:
                 t0 = time.time()
+                request_body = {
+                    "model": model,
+                    "messages": messages,
+                    "temperature": 0.3,
+                    "max_tokens": max_tokens,
+                }
+                if use_tools:
+                    request_body["tools"] = [_propose_booking_tool()]
+                    request_body["tool_choice"] = "auto"
                 res = await http_client.post(
                     "https://api.groq.com/openai/v1/chat/completions",
                     headers={
                         "Authorization": f"Bearer {groq_api_key}",
                         "Content-Type": "application/json",
                     },
-                    json={
-                        "model": model,
-                        "messages": messages,
-                        "temperature": 0.3,
-                        "max_tokens": max_tokens,
-                    },
+                    json=request_body,
                 )
                 res.raise_for_status()
                 data = res.json()
                 choice = data["choices"][0]
-                text = choice["message"]["content"].strip()
+                message = choice["message"]
+                tool_tag = ""
+                if use_tools:
+                    tool_tag = _booking_draft_tag_from_tool_calls(message.get("tool_calls"), shop_id)
+                if tool_tag:
+                    body = _strip_draft_tag(str(message.get("content") or "")).strip()
+                    text = (body + "\n" + tool_tag) if body else tool_tag
+                else:
+                    text = message["content"].strip()
                 if choice.get("finish_reason") == "length":
                     logger.warning(
                         f"[{shop_id}] Groq ({model}) reply truncated: "
@@ -1262,6 +1401,7 @@ async def _call_openai(
     user_message: str,
     shop_id: str,
     timeout_sec: float = 10.0,
+    enable_booking_tool: bool = False,
 ):
     messages = [{"role": "system", "content": system_instruction}]
     for msg in history:
@@ -1269,28 +1409,41 @@ async def _call_openai(
         messages.append({"role": role, "content": msg["text"]})
     messages.append({"role": "user", "content": user_message})
     max_tokens = _ai_max_tokens()
+    use_tools = bool(enable_booking_tool) and _ai_booking_tool_enabled()
 
     async with httpx.AsyncClient(timeout=timeout_sec) as http_client:
         for model in models:
             try:
                 t0 = time.time()
+                request_body = {
+                    "model": model,
+                    "messages": messages,
+                    "temperature": 0.3,
+                    "max_tokens": max_tokens,
+                }
+                if use_tools:
+                    request_body["tools"] = [_propose_booking_tool()]
+                    request_body["tool_choice"] = "auto"
                 res = await http_client.post(
                     "https://api.openai.com/v1/chat/completions",
                     headers={
                         "Authorization": f"Bearer {api_key}",
                         "Content-Type": "application/json",
                     },
-                    json={
-                        "model": model,
-                        "messages": messages,
-                        "temperature": 0.3,
-                        "max_tokens": max_tokens,
-                    },
+                    json=request_body,
                 )
                 res.raise_for_status()
                 data = res.json()
                 choice = data["choices"][0]
-                text = (choice["message"]["content"] or "").strip()
+                message = choice["message"]
+                tool_tag = ""
+                if use_tools:
+                    tool_tag = _booking_draft_tag_from_tool_calls(message.get("tool_calls"), shop_id)
+                if tool_tag:
+                    body = _strip_draft_tag(str(message.get("content") or "")).strip()
+                    text = (body + "\n" + tool_tag) if body else tool_tag
+                else:
+                    text = (message["content"] or "").strip()
                 if choice.get("finish_reason") == "length":
                     logger.warning(
                         f"[{shop_id}] OpenAI ({model}) reply truncated: "
@@ -1387,6 +1540,9 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
     if config.get("enable_booking"):
         booking_rule = (
             "- หากลูกค้าต้องการจองคิว ให้สอบถาม ชื่อ, เบอร์โทร, บริการที่ต้องการ, วันที่ และเวลา ให้ครบถ้วน\n"
+            "- หากมีฟังก์ชัน propose_booking: เมื่อได้ข้อมูลครบทั้ง 5 อย่าง (ชื่อ เบอร์โทร บริการ วันที่ เวลา) ให้เรียกฟังก์ชัน propose_booking ทันที โดยไม่ต้องพิมพ์สรุปรายละเอียดเองและไม่ต้องบอกให้ลูกค้าพิมพ์ยืนยัน (ระบบจะสรุปให้ลูกค้าเอง)\n"
+            "- หากมีฟังก์ชัน propose_booking และลูกค้าขอแก้ไขข้อมูล ให้เรียกฟังก์ชัน propose_booking ซ้ำด้วยข้อมูลใหม่ทั้งชุด\n"
+            "- หากไม่มีฟังก์ชัน propose_booking ให้ใช้แท็ก [BOOKING_DRAFT:...] ตามเดิม และใช้กฎการทวนรายละเอียดด้านล่าง\n"
             "- เมื่อได้ข้อมูลครบแล้ว ให้ทวนรายละเอียดให้ลูกค้าตรวจสอบและแจ้งให้ลูกค้าพิมพ์คำว่า 'ยืนยัน'\n"
             + _DATE_RULE
             + "- ทุกครั้งที่ทวนรายละเอียดการจองครบแล้ว ให้แนบแท็ก JSON บรรทัดล่างสุดเสมอ:\n"
@@ -1440,6 +1596,7 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
                 user_message=user_message,
                 shop_id=shop_id,
                 timeout_sec=float(os.getenv("OPENAI_TIMEOUT", "10")),
+                enable_booking_tool=bool(config.get("enable_booking")),
             )
         elif provider == "groq":
             if not groq_key:
@@ -1452,6 +1609,7 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
                 user_message=user_message,
                 shop_id=shop_id,
                 timeout_sec=float(os.getenv("GROQ_TIMEOUT", "8")),
+                enable_booking_tool=bool(config.get("enable_booking")),
             )
         elif provider == "gemini":
             raw_text = await _call_gemini_fallback(
@@ -1499,18 +1657,38 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
         raw_text = re.sub(r"\[BOOKING_CONFIRM\]", "", raw_text, flags=re.IGNORECASE).strip()
 
     draft = _draft_from_text(raw_text)
+    propose_reply: str | None = None
     if draft is not None:
         has_booking_action = True
-        try:
-            PENDING_BOOKINGS[session_key] = draft
-            SLOT_BLOCKED.pop(session_key, None)
-            logger.info(f"[{shop_id}] draft stored key={PENDING_BOOKINGS._encode(session_key)}")
-            _remember_customer(shop_id, user_id, draft)
-        except Exception as store_err:
-            logger.error(f"[{shop_id}] draft store FAILED: {store_err!r}")
+        normalized_draft, bad_field = _validate_propose_draft(draft)
+        if normalized_draft is not None:
+            try:
+                PENDING_BOOKINGS[session_key] = normalized_draft
+                SLOT_BLOCKED.pop(session_key, None)
+                logger.info(f"[{shop_id}] draft stored key={PENDING_BOOKINGS._encode(session_key)}")
+                _remember_customer(shop_id, user_id, normalized_draft)
+            except Exception as store_err:
+                logger.error(f"[{shop_id}] draft store FAILED: {store_err!r}")
+            propose_reply = (
+                _MSG_PROPOSE_INTRO
+                + "\n\n"
+                + _booking_summary(normalized_draft)
+                + "\n\n"
+                + _MSG_PROPOSE_ASK_CONFIRM
+            )
+        else:
+            # The new draft is unusable: drop the old one too, so the customer
+            # cannot confirm stale data by accident.
+            PENDING_BOOKINGS.pop(session_key, None)
+            logger.warning(f"[{shop_id}] draft rejected field={bad_field} RAW TAIL={raw_text[-320:]!r}")
+            propose_reply = _MSG_PROPOSE_BAD_FIELD % {"field": bad_field}
     elif "BOOKING_DRAFT" in raw_text:
         logger.error(f"[{shop_id}] BOOKING_DRAFT tag unreadable RAW TAIL={raw_text[-320:]!r}")
     raw_text = _strip_draft_tag(raw_text).strip()
+    if propose_reply is not None:
+        # Code-built reply: it is a booking action, so it skips the date fixes
+        # and the price/medical guard exactly like the other booking actions.
+        return propose_reply, None, None
 
     handover_match = re.search(r"\[HANDOVER:(.*?)\]", raw_text, re.DOTALL)
     if handover_match and not has_booking_action:
@@ -1524,6 +1702,7 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
     raw_text = re.sub(r"\[HANDOVER:.*?\]", "", raw_text, flags=re.DOTALL).strip()
 
     # ลบดอกจัน Markdown (**) ออกทุกกรณีเพื่อให้ข้อความบน LINE สะอาด
+    propose_retry_required = False
     if (
         config.get("enable_booking")
         and not has_booking_action
@@ -1532,6 +1711,11 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
         logger.warning(
             f"[{shop_id}] AI reply looks like a booking summary but no tag was attached. RAW TAIL={raw_text[-320:]!r}"
         )
+        if "ยืนยัน" in raw_text and ("เวลา" in raw_text or "วันที่" in raw_text):
+            logger.warning(
+                f"[{shop_id}] propose retry: reply asks to confirm without a draft. RAW TAIL={raw_text[-320:]!r}"
+            )
+            propose_retry_required = True
 
     raw_text = _fix_weekday_in_text(_thai_dates_in_text(raw_text.replace("**", "").strip()))
     _before_day_fix = raw_text
@@ -1565,5 +1749,7 @@ async def ask_shop_ai(config: dict, user_id: str, user_message: str) -> tuple[st
                 else _guard_alert + " / " + handover_alert_to_admin
             )
             raw_text = _guarded_text
+    if propose_retry_required:
+        return _MSG_PROPOSE_RETRY, booking_alert_to_admin, handover_alert_to_admin
     reply_text = raw_text if raw_text else "ขออภัยค่ะ ระบบไม่สามารถประมวลผลคำตอบได้ในขณะนี้"
     return reply_text, booking_alert_to_admin, handover_alert_to_admin

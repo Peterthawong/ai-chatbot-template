@@ -1,9 +1,10 @@
 # DEV HANDOFF — AI Chatbot Template (LINE OA multi-tenant)
 
-อัปเดต: 4 ธ.ค. 2026 (รอบล่าสุด §24) · สถานะ push ดู `git status -sb` (contract ข้อ 10: ห้ามจด SHA/จำนวนที่เปลี่ยนได้)
+อัปเดต: 4 ธ.ค. 2026 (รอบล่าสุด §25) · สถานะ push ดู `git status -sb` (contract ข้อ 10: ห้ามจด SHA/จำนวนที่เปลี่ยนได้)
+รอบล่าสุด (branch `session-4a-propose-booking`): โมเดลเรียก `propose_booking` แทนการพิมพ์แท็ก + โค้ดตรวจ/สรุปร่างเอง — ดู §25
 Session 5: แก้ race condition "จองชนคิว" ใน `claim_booking` ด้วย `BEGIN IMMEDIATE` — ดู §22
 รอบก่อน: `claim_booking` ล้มต้องไม่ไปต่อที่ Sheets · `cancel_booking` ใช้วันที่ไทย — ดู §23
-รอบล่าสุด (branch `session-3-draft-safety`): ห้ามกู้ร่างจองจากข้อความ + `AI_MAX_TOKENS` (default 1200) — ดู §24
+รอบก่อนหน้า (branch `session-3-draft-safety`): ห้ามกู้ร่างจองจากข้อความ + `AI_MAX_TOKENS` (default 1200) — ดู §24
 Session 4: เติม `services` ได้แล้วด้วย `set_service_duration.py` — ต้องรันบน host ที่ถือ DB (ดู §18) · `BOOKING_SINK=db` (ดู §20) · admin bookings JSON/CSV (ดู §21)
 Session 3: duration-aware slot + capacity > 1 ทำแล้ว (`services` table, `DEFAULT_SERVICE_MINUTES`, `SHOP_CAPACITY`) — ดู §17
 Phase 2 Sprint 1 ข้อ 1+2 ทำแล้ว + shadow เปิดบน prod (`SHADOW_COMMITS=1`) — ดู §13 · Sprint 2 ยกเลิกนัดทำแล้ว — ดู §14
@@ -19,7 +20,7 @@ Repo github.com/Peterthawong/ai-chatbot-template · Prod clinic-ai-bot-tl6x.onre
 main.py webhook/health/rate limit · ai_agent.py prompt+booking+memory · db.py SQLite · sheets_service.py Apps Script · config.py env ต่อร้าน
 เทสต์ (รันด้วย `python xxx.py` ทีละไฟล์): test_booking · test_cancel · test_commits · test_health
 · test_guard · test_capacity · test_db_slot · test_set_service · test_config · test_confirm · test_dates
-· test_claim_failure · test_draft_safety
+· test_claim_failure · test_draft_safety · test_propose_booking
 ผลจริง/จำนวน check ดูจาก output ของแต่ละไฟล์ — ห้ามจดจำนวนไฟล์หรือ check ลงเอกสาร (contract ข้อ 10)
 หมายเหตุ session 4: บน Windows sandbox นี้ `test_dates` ล้มที่ sqlite เปิดไฟล์ใน temp subdir (`mkdtemp`) —
 เป็นข้อจำกัดของ sandbox ไม่ใช่โค้ดแอป (ไฟล์ที่ใช้ `mkstemp` ผ่าน)
@@ -34,6 +35,7 @@ ask_shop_ai → `_remember_customer` → fast-path `_looks_like_confirm` + `_ens
 `_commit_booking` = date guard → `db.claim_booking` → Sheets → `mark_synced`/`mark_failed`
 (ถ้า `claim_booking` โยน exception = จบที่ `_MSG_FAIL_CUSTOMER` + `_MSG_FAIL_ADMIN_DB` ทันที ไม่แตะ Sheets — §23)
 reply ผ่าน `_thai_dates_in_text` → `_fix_weekday_in_text` → `_guard_risky_reply` (ข้ามเมื่อ has_booking_action)
+`ask_shop_ai`: ร่างจาก tool/แท็กถูกตรวจ/ปรับรูปแบบก่อนเก็บ และข้อความสรุปสร้างจากโค้ด — §25
 DB = source of truth, ชีต = ปลายทาง (ชีตล่มคิวไม่หาย)
 
 ## 3. kv_state
@@ -55,6 +57,8 @@ log `shadow commits enabled=0/1` ออกตอน startup (main.py:341) แล
 (`_guard_mode` normalize แล้ว — เดิมคืนค่าดิบ ทำให้ log เป็น `mode=banana`)
 `AI_MAX_TOKENS`=1200 (default) — เพดานความยาวคำตอบของทั้ง Groq/OpenAI/Gemini · อ่านตอนเรียก ไม่ใช่ตอน import ·
 ค่าไม่ใช่เลขหรือน้อยกว่า 1 → 1200
+`AI_BOOKING_TOOL`=1 (default) — เปิด/ปิดการส่ง tools ของ Groq/OpenAI (`0/false/off/no` = ปิด) ·
+ส่งเฉพาะร้านที่ `enable_booking` · อ่านตอนเรียก ไม่ใช่ตอน import — ดู §25
 
 ## 5. Root cause ที่แก้แล้ว (อย่าให้กลับมา)
 กดยืนยัน→ไม่พบข้อมูล = **โมเดลไม่ส่งแท็กเลย** (ไม่ใช่ regex) → เคยกู้จาก recap แต่ปิดแล้ว 4 ธ.ค. 2026 (§24)
@@ -426,3 +430,47 @@ auth ด้วย `_require_admin_key` ตัวเดิม (ไม่สร้
 - `test_dates`/`check_recap` รันไม่ได้ใน sandbox นี้เพราะ `mkdtemp` เปิด sqlite ไม่ได้ (ข้อจำกัดเดิม §1)
   · `check_recap` แก้ check `ensure_draft` ให้ตรงพฤติกรรมใหม่แล้ว (ยืนยันด้วยสำเนาที่ใช้ `mkstemp`)
 - `_recent_user_text()` ไม่ถูกเรียกแล้ว (เดิมใช้เฉพาะ recap recovery) — เก็บไว้ ไม่ลบ
+
+## 25. Session 4a — `propose_booking` tool แทนการพิมพ์แท็ก (4 ธ.ค. 2026)
+สาเหตุจาก prod: โมเดลพิมพ์สรุป + บอกให้พิมพ์ "ยืนยัน" แต่ไม่ได้แนบแท็ก `[BOOKING_DRAFT:...]`
+⇒ พิมพ์ "ยืนยัน" แล้วได้ `_MSG_NO_DRAFT` · ข้อความสรุปที่ลูกค้าเห็นมาจากโมเดล ไม่ใช่ข้อมูลที่จะถูกบันทึก
+
+ที่แก้ (เฉพาะ `ai_agent.py`):
+- `_propose_booking_tool()` = function schema แบบ OpenAI-compatible: `customer_name`, `phone`,
+  `service_name`, `booking_date` (YYYY-MM-DD ค.ศ.), `booking_time` (HH:MM) เป็น string และบังคับ 5 ตัว ·
+  `note` เป็น string ไม่บังคับ
+- `_call_groq`/`_call_openai` ส่ง `tools` + `"tool_choice": "auto"` (ไม่ใช้ `"required"` เพราะ Groq/gpt-oss ไม่บังคับ)
+  เฉพาะเมื่อ `enable_booking` (พารามิเตอร์ใหม่ `enable_booking_tool`, default `False` เพื่อไม่ทำลาย caller เดิม)
+  และ `AI_BOOKING_TOOL` ไม่ใช่ `0/false/off/no` — อ่านค่าตอนเรียกทุกครั้ง · Gemini ไม่ส่ง tools
+- tool_calls ชื่อ `propose_booking` → แปลง arguments เป็น `[BOOKING_DRAFT:{json}]` ต่อท้ายข้อความโมเดล
+  (content ว่าง/None = ใช้แท็กอย่างเดียว) แล้วใช้ทางแกะแท็กเดิมต่อ · arguments เสีย/ชื่อฟังก์ชันอื่น = `logger.warning` + ข้าม
+  ไม่ raise · เรียกหลายครั้ง = ครั้งสุดท้ายที่ใช้ได้ชนะ · ถ้าโมเดลแนบแท็กเดิมมาด้วย โค้ดตัดแท็กเดิมก่อนต่อแท็กจาก tool (args ชนะ)
+- `ask_shop_ai`: `_validate_propose_draft()` ตรวจ/ปรับร่างทั้งจาก tool และจากแท็ก (เส้นทางสำรองของ Gemini):
+  ชื่อ 2–60 ตัวอักษร · เบอร์เหลือตัวเลข ขึ้นต้น 0 ยาว 9–10 · บริการไม่ว่างไม่เกิน 80 ·
+  วันที่ผ่าน `_parse_booking_date` + เทียบวันนี้เวลาไทย/`BOOKING_MAX_DAYS_AHEAD` ตาม `BOOKING_DATE_GUARD` ·
+  เวลาผ่าน `_parse_booking_time` · เก็บวันที่ ISO เวลา HH:MM เบอร์ตัวเลขล้วน
+  - ผ่าน = เก็บ `PENDING_BOOKINGS` + ตอบ `_MSG_PROPOSE_INTRO` + `_booking_summary(draft)` + `_MSG_PROPOSE_ASK_CONFIRM`
+    (ข้อความจากโค้ดทั้งหมด ไม่ใช้ข้อความโมเดล) · ถือเป็น booking action จึงไม่ผ่าน date fix/`_guard_risky_reply`
+  - ไม่ผ่าน = ไม่เก็บร่าง + ล้างร่างเก่าของ session + ตอบ `_MSG_PROPOSE_BAD_FIELD` ระบุช่องแรก (ชื่อ/เบอร์โทร/บริการ/วันที่/เวลา)
+- กันทางตัน: `enable_booking` + ไม่มี tool call/แท็ก + คำตอบมีเบอร์ (`_phone_digits`) + "ยืนยัน" + ("เวลา" หรือ "วันที่")
+  ⇒ แทนข้อความด้วย `_MSG_PROPOSE_RETRY` + `logger.warning` (ไม่เก็บร่าง)
+- prompt: เพิ่มกฎใน `booking_rule` (เฉพาะ `enable_booking`) ให้เรียก `propose_booking` ทันทีเมื่อข้อมูลครบ 5 อย่าง,
+  เรียกซ้ำทั้งชุดเมื่อลูกค้าขอแก้, และถ้าไม่มีฟังก์ชันให้ใช้แท็กเดิม · ไม่แตะ prompt ส่วนอื่น
+- ข้อความไทยใหม่ 4 ข้อความ: `_MSG_PROPOSE_INTRO`, `_MSG_PROPOSE_ASK_CONFIRM`, `_MSG_PROPOSE_BAD_FIELD`, `_MSG_PROPOSE_RETRY`
+
+Env: `AI_BOOKING_TOOL` default 1 (unset/blank = เปิด) · `0/false/off/no` = ไม่ส่ง tools (กลับไปใช้แท็กเดิม)
+
+เทสต์ใหม่ `test_propose_booking.py` (สคริปต์ `python`, `tempfile.mkstemp`, mock `httpx.AsyncClient`, ไม่ยิง API จริง):
+tool call ปกติ · ข้อความโมเดลสลับชื่อ/บริการแต่ args ถูก · วันที่ผ่านมาแล้ว · เบอร์ผิด · เบอร์มี U+2011 ·
+arguments JSON เสีย · สรุปจอง+ยืนยันแต่ไม่มีร่าง · เบอร์คลินิกปกติ · ร่างจากแท็ก (fallback) · สลับ `AI_BOOKING_TOOL` ·
+end-to-end tool call → "ยืนยัน" → `db.claim_booking` ได้ค่าตรง args
+ผล: ก่อนแก้ล้มตามคาด (T1/T2/T3/T4/T5/T7/T9/T10/T11) · หลังแก้ผ่าน · เทสต์เดิมผ่านทั้งหมด
+
+ข้อจำกัด / ยังไม่ทำ:
+- ยังไม่ทดสอบกับ Groq/OpenAI จริง (ห้ามยิง API) ⇒ ยังไม่รู้ว่า `openai/gpt-oss-120b` เรียก tool ตาม prompt จริงบน prod
+- `enable_booking` เป็นค่าจาก config ร้าน · ถ้าร้านปิด booking จะไม่ส่ง tools และไม่เข้าวิธีใหม่
+- `_ensure_draft` (ห้ามแก้ในงานนี้) ยังกู้ `[BOOKING_DRAFT]` จากข้อความโมเดลล่าสุดได้ ⇒ ร่างที่ไม่ผ่าน validation
+  อาจถูกกู้ในเทิร์นที่ลูกค้าพิมพ์ "ยืนยัน" ถ้า PENDING ว่าง (แล้ว `_commit_booking` ตรวจแค่วันที่/เวลา ไม่ตรวจชื่อ/เบอร์)
+- ประวัติแชท (`chat_history`) ยังเก็บ raw model text (รวมแท็ก) ไม่ใช่ข้อความสรุปที่ลูกค้าเห็นจริง — เหมือนก่อนงานนี้
+- ปุ่มยืนยันยังเป็นงาน session ถัดไป (งานนี้ใช้การพิมพ์ "ยืนยัน" แบบเดิม)
+- `test_dates`/`check_recap` ยังรันไม่ได้ใน sandbox (`mkdtemp` — §1) ไม่เกี่ยวกับงานนี้
